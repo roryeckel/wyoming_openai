@@ -1,15 +1,21 @@
+import asyncio
+import contextlib
+import json
 import logging
 import os
 import sys
 from logging.handlers import RotatingFileHandler
 from unittest.mock import Mock
 
+import openai
 import pytest
 from conftest import WYOMING_CONFIG_ENV_PREFIXES
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
 
 import wyoming_openai.__main__ as main_module
 from wyoming_openai.__main__ import main
-from wyoming_openai.compatibility import create_tts_voices
+from wyoming_openai.compatibility import CustomAsyncOpenAI, create_tts_voices
 from wyoming_openai.concurrency import ConcurrencyLimit
 from wyoming_openai.const import DEFAULT_LOG_BACKUP_COUNT, DEFAULT_LOG_MAX_BYTES
 
@@ -1281,6 +1287,16 @@ async def test_main_rejects_invalid_stt_concurrent_requests_env(monkeypatch, cap
 # Logging configuration
 
 
+@pytest.fixture(autouse=True)
+def restore_own_log_levels():
+    """Put back the levels configure_logging gives this server's own loggers, so no later test finds them changed."""
+    loggers = [logging.getLogger(name) for name in ("wyoming_openai", "wyoming_openai.__main__", "__main__")]
+    levels = [logger.level for logger in loggers]
+    yield
+    for logger, level in zip(loggers, levels, strict=True):
+        logger.setLevel(level)
+
+
 def _capture_basic_config(monkeypatch):
     """Intercept logging.basicConfig so a test never rewrites the root logger's real handlers."""
     configured = {}
@@ -1300,7 +1316,7 @@ def test_configure_logging_rotates_the_log_file(tmp_path, monkeypatch):
 
     main_module.configure_logging("DEBUG", str(log_path), max_bytes=256, backup_count=1)
 
-    assert configured["level"] == logging.DEBUG
+    assert configured["level"] == logging.INFO  # Of the root logger, which every library takes its level from
     file_handler = next(handler for handler in configured["handlers"] if isinstance(handler, RotatingFileHandler))
     assert file_handler.maxBytes == 256
     assert file_handler.backupCount == 1
@@ -1379,6 +1395,127 @@ def test_configure_logging_without_log_file_only_logs_to_the_stream(monkeypatch)
 def test_configure_logging_rejects_an_unknown_level():
     with pytest.raises(ValueError, match="Invalid log level"):
         main_module.configure_logging("VERBOSE")
+
+
+# Credentials in the logs
+
+FAKE_API_KEY = "sk-fake-key-for-the-log-tests"
+# As long as a real one, so websockets shortens the frame it is in to about a dozen characters of each end
+FAKE_TOKEN_START, FAKE_TOKEN_END = "fakestart", "fakeend"
+FAKE_TOKEN = FAKE_TOKEN_START + "x" * 160 + FAKE_TOKEN_END
+
+
+@contextlib.contextmanager
+def _configured_logging(level, log_path):
+    """Run configure_logging for real, then put back the root logger's handlers and level, which are pytest's."""
+    root = logging.getLogger()
+    handlers, root_level = root.handlers, root.level
+    root.handlers = []  # configure_logging closes the handlers it replaces
+    try:
+        main_module.configure_logging(level, str(log_path))
+        yield
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers = handlers
+        root.setLevel(root_level)
+
+
+def _listening_port(server):
+    """The port a server bound to port 0 got."""
+    return next(iter(server.sockets)).getsockname()[1]
+
+
+def _log_text(log_path):
+    """The log written so far, after checking that it has this server's own DEBUG messages."""
+    logging.getLogger("wyoming_openai.handler").debug("a DEBUG message of this server")
+    text = log_path.read_text(encoding="utf-8")
+    assert "a DEBUG message of this server" in text
+    return text
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_the_api_key_of_a_realtime_connection(tmp_path, monkeypatch):
+    """websockets logs the headers of the request that opens a connection at DEBUG."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    received = []
+
+    async def record_authorization(connection):
+        received.append(connection.request.headers["Authorization"])
+        await connection.wait_closed()
+
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(record_authorization, "127.0.0.1", 0) as server:
+            port = _listening_port(server)
+            async with CustomAsyncOpenAI(api_key=FAKE_API_KEY, base_url=f"http://127.0.0.1:{port}/v1") as client:
+                async with client.realtime.connect(model="gpt-realtime"):
+                    pass
+        log = _log_text(log_path)
+
+    assert received == [f"Bearer {FAKE_API_KEY}"]
+    assert [line for line in log.splitlines() if FAKE_API_KEY in line] == []
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_a_websocket_frame_with_a_token(tmp_path):
+    """websockets logs the start and the end of each text frame at DEBUG, such as Home Assistant's auth message."""
+    received = []
+
+    async def record_message(connection):
+        received.append(json.loads(await connection.recv()))
+
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(record_message, "127.0.0.1", 0) as server:
+            port = _listening_port(server)
+            async with connect(f"ws://127.0.0.1:{port}", proxy=None) as connection:
+                await connection.send(json.dumps({"type": "auth", "access_token": FAKE_TOKEN}))
+                await connection.wait_closed()
+        log = _log_text(log_path)
+
+    assert received == [{"type": "auth", "access_token": FAKE_TOKEN}]
+    assert [line for line in log.splitlines() if FAKE_TOKEN_START in line or FAKE_TOKEN_END in line] == []
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_an_api_key_that_is_not_a_valid_header(tmp_path, monkeypatch):
+    """The HTTP transport logs an error that quotes the header at DEBUG, as for a key with a newline at its end."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
+        async with server:
+            port = _listening_port(server)
+            client = CustomAsyncOpenAI(
+                api_key=f"{FAKE_API_KEY}\n", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0
+            )
+            async with client:
+                with pytest.raises(openai.APIConnectionError) as exc_info:
+                    await client.models.list()
+        log = _log_text(log_path)
+
+    # The transport's error quotes the key, so it would be in the log if the transport logged it
+    assert FAKE_API_KEY in str(exc_info.value.__cause__)
+    assert [line for line in log.splitlines() if FAKE_API_KEY in line] == []
+
+
+@pytest.mark.parametrize(
+    "level,library_level",
+    [("DEBUG", logging.INFO), ("INFO", logging.INFO), ("WARNING", logging.WARNING)],
+)
+def test_configure_logging_keeps_every_library_out_of_debug(tmp_path, monkeypatch, level, library_level):
+    # The name python -m wyoming_openai runs the module under
+    monkeypatch.setattr(main_module, "__name__", "__main__")
+
+    with _configured_logging(level, tmp_path / "wyoming_openai.log"):
+        for name in (None, "websockets.client", "httpcore2.http11", "openai", "wyoming", "a_library_added_later"):
+            assert logging.getLogger(name).getEffectiveLevel() == library_level
+        for name in ("wyoming_openai", "wyoming_openai.handler", "__main__"):
+            assert logging.getLogger(name).getEffectiveLevel() == getattr(logging, level)
+
+
+# Log rotation options
 
 
 @pytest.mark.asyncio

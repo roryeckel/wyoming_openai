@@ -69,7 +69,11 @@ def configure_logging(
     max_bytes=DEFAULT_LOG_MAX_BYTES,
     backup_count=DEFAULT_LOG_BACKUP_COUNT,
 ):
-    """Configure logging based on a string level, optionally also logging to a size-rotated file."""
+    """
+    Configure logging based on a string level, optionally also logging to a size-rotated file. Only this package logs
+    below INFO: the libraries it uses log credentials there. websockets logs the headers of a Realtime connection's
+    request, with the API key, and the ends of each text frame; httpcore2 logs an error that quotes a malformed key.
+    """
     numeric_level = getattr(logging, level.upper(), None)
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
@@ -89,7 +93,11 @@ def configure_logging(
             )
         )
 
-    logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
+    # Every library takes its level from the root logger, so one that is added later is kept out of DEBUG as well
+    logging.basicConfig(level=max(numeric_level, logging.INFO), handlers=handlers, force=True)
+    # __name__ is "__main__" when this module is run, which is not a child of the package's logger
+    for name in ("wyoming_openai", __name__):
+        logging.getLogger(name).setLevel(numeric_level)
 
 
 async def main():
