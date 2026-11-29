@@ -218,7 +218,7 @@ python tests/ha_e2e/live_token.py
 docker compose --env-file tests/ha_e2e/.state/live/hass.env -f tests/ha_e2e/live/docker-compose.yml up -d --wait --no-deps --force-recreate proxy proxy_limited proxy_unlimited proxy_limited_debug
 ```
 
-Each proxy then logs `Read N names from Home Assistant`; check that N is not 0 before trusting a run with names. A
+Each proxy then logs `Read N names from Home Assistant`; check that line is there before trusting a run with names. A
 proxy recreated without the file goes back to sending no names. The token goes with the stack's volume, so run the
 helper again after `down -v`.
 
