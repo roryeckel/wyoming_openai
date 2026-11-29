@@ -1,11 +1,10 @@
 import argparse
 import asyncio
 import contextlib
-import copy
-import io
 import logging
 import os
 import sys
+import traceback
 from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from functools import partial
@@ -90,16 +89,14 @@ def _censored[HandlerT: logging.Handler](handler: HandlerT, secrets: Iterable[st
     """Keep credentials out of what a handler logs, and of what it prints when it cannot log."""
 
     def handle_error(record: logging.LogRecord) -> None:
-        # Logging prints every exception that was being handled, and the arguments of the message by their repr(), which
-        # quotes the key for the error of one that is not ASCII
-        record = copy.copy(record)
-        record.args = ()
-        printed = io.StringIO()
-        with contextlib.redirect_stderr(printed):
-            logging.Handler.handleError(handler, record)
-        if sys.stderr:
-            with contextlib.suppress(OSError):
-                sys.stderr.write(without_credentials(printed.getvalue(), secrets))
+        # What logging.Handler.handleError() prints, censored: that one writes to sys.stderr itself, which every thread
+        # shares. The arguments of the message are left out, as the repr() of an error can quote a key
+        if not logging.raiseExceptions or not sys.stderr:
+            return
+        parts = ["--- Logging error ---\n", *traceback.format_exception(sys.exception())]
+        parts += ["Call stack:\n", *traceback.format_stack(), f"Message: {record.msg!r}\n"]
+        with contextlib.suppress(OSError):
+            sys.stderr.write(without_credentials("".join(parts), secrets))
 
     handler.handleError = handle_error
     handler.setFormatter(_CredentialFreeFormatter(secrets))

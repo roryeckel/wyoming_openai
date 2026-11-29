@@ -172,7 +172,7 @@ def test_without_url_credentials(text, expected):
 
 @pytest.mark.parametrize(
     "piece",
-    ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#"]
+    ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#", "//", "//a"]
     + ["> GET /", "> token", "> token: x", "(b'token", "(b'token', b'", "(b'token', b\\", '"token', '"token": "']
     + ['"a":', "auth=(b", "Illegal header value b", "token"],
 )
@@ -364,6 +364,8 @@ def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
         ("> X-Goog-Api-Key: x", "> X-Goog-Api-Key: ..."),
         ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
         ("< Location: /v1/realtime/z?api-key=x&model=m", "< Location: /v1/realtime/z?..."),
+        ("< Location: //user:pw@host/z?x=1", "< Location: //...@host/z?..."),
+        ("[(b'Location', b'//user:pw@host/z'), (b'x', b'y')]", "[(b'Location', b'//...@host/z'), (b'x', b'y')]"),
         ("< Location: /v1/realtime/z", "< Location: /v1/realtime/z"),
         ("[(b'Location', b'http://h/?y=1'), (b'cookie', b's=1')]", "[(b'Location', b'http://h/?... (b'cookie', ...)]"),
         ("[(b'csp', b'uri https://h/?x=1'), (b'cookie', b's=1')]", "[(b'csp', b'uri https://h/?... (b'cookie', ...)]"),
@@ -547,6 +549,38 @@ def test_a_handler_that_cannot_log_leaves_credentials_out_of_its_error(tmp_path,
     assert "Message: 'Error: %s'" in printed
     assert SECRET not in printed
     assert record.args == (error,)  # Another handler may still log it
+
+
+def test_handlers_that_cannot_log_at_once_leave_stderr_as_it_is(tmp_path, monkeypatch):
+    """Each handler has a lock of its own, so handlers can fail at the same time in different threads."""
+    configured = {}
+    monkeypatch.setattr(main_module.logging, "basicConfig", lambda **kwargs: configured.update(kwargs))
+    main_module.configure_logging("INFO", str(tmp_path / "wyoming_openai.log"))
+    stderr_seen = []
+    stderr = Mock()
+    stderr.write.side_effect = lambda text: stderr_seen.append(sys.stderr)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    # While the first handler formats its error, the second one fails as well
+    first, second = configured["handlers"]
+    record = logging.LogRecord("handler", logging.ERROR, "", 0, "Error", (), None)
+
+    class Message(str):
+        def __repr__(self):
+            assert sys.stderr is stderr
+            thread = threading.Thread(target=second.handleError, args=(record,))
+            thread.start()
+            thread.join()
+            return "'nested'"
+
+    try:
+        first.handleError(logging.LogRecord("handler", logging.ERROR, "", 0, Message("Error"), (), None))
+    finally:
+        for handler in configured["handlers"]:
+            handler.close()
+
+    assert sys.stderr is stderr
+    assert stderr_seen == [stderr, stderr]
+    assert "Message: 'nested'" in stderr.write.call_args.args[0]
 
 
 class _BrokenStream:

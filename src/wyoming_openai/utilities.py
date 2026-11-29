@@ -448,10 +448,10 @@ def public_url(url: str) -> str:
     return f"{parts['scheme'] or ''}//{parts['authority'].rpartition('@')[2]}{parts['path']}"
 
 
-# What comes before the last @ of a URL's host part, and a URL up to the next whitespace. The HTTP client
-# percent-encodes the characters "<> in a URL, except for a quote in the host, which validate_base_url() refuses, so
-# one of them ends it.
-_USERINFO_IN_TEXT = re.compile(r"(?<=://)[^\s/?#\"<>]*@")
+# What comes before the last @ of a URL's host part, with or without a scheme before it, and a URL up to the next
+# whitespace. The HTTP client percent-encodes the characters "<> in a URL, except for a quote in the host, which
+# validate_base_url() refuses, so one of them ends it.
+_USERINFO_IN_TEXT = re.compile(r"(?<=//)[^\s/?#\"<>]*@")
 _URL_IN_TEXT = re.compile(r"(?:https?|wss?)://[^\s\"<>]*", re.IGNORECASE)
 _QUERY_OR_FRAGMENT = re.compile(r"([?#]).*")
 
