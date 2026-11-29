@@ -3,11 +3,13 @@ import html.entities
 import json
 import logging
 import math
+import re
 import struct
 from collections.abc import Callable
 from enum import Enum
 from io import BytesIO
 from typing import TypeGuard
+from urllib.parse import urlsplit, urlunsplit
 
 from .const import (
     REALTIME_AUDIO_CHANNELS,
@@ -394,6 +396,56 @@ def create_enum_parser[E: Enum](enum_class: type[E], case_insensitive: bool = Tr
             ) from exc
 
     return parse_enum
+
+
+def parse_api_key(value: str) -> str:
+    """
+    An argparse parser for an API key. The whitespace around it is dropped, such as the newline a secret file ends in:
+    it cannot be sent in a header, and the error of a request that tries quotes the whole key.
+
+    Raises:
+        argparse.ArgumentTypeError: When the key cannot be sent in a header. The value is left out of it, which argparse
+            would print for a ValueError.
+    """
+    key = value.strip()
+    if any(char in "\0\n\v\f\r" for char in key):
+        raise argparse.ArgumentTypeError("must not contain a line break or a NUL character")
+    return key
+
+
+def parse_base_url(value: str) -> str:
+    """
+    An argparse parser for a base URL. A password with a character that has to be percent-encoded ends the host early,
+    so its start is taken for the port, which the error of the client for that URL quotes.
+
+    Raises:
+        argparse.ArgumentTypeError: When the URL has no valid host and port. The value is left out of it.
+    """
+    try:
+        _ = urlsplit(value).port
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "not a valid URL (a user name or password in it has to be percent-encoded)"
+        ) from None
+    return value
+
+
+def public_url(url: str) -> str:
+    """A configured URL as Wyoming clients and the log see it: without its user name, password and query."""
+    parts = urlsplit(url)
+    if "@" not in parts.netloc and not parts.query:
+        return url
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", parts.fragment))
+
+
+# What comes before the last @ of a URL's host part, and a URL's query up to the next whitespace
+_URL_USERINFO = re.compile(r"(?<=://)[^\s/?#]*@")
+_URL_QUERY = re.compile(r"((?:https?|wss?)://[^\s?]*)\?\S*", re.IGNORECASE)
+
+
+def without_url_credentials(text: str) -> str:
+    """A text without the user name and password of each URL in it, and with "..." for a query, which can hold a key."""
+    return _URL_QUERY.sub(r"\1?...", _URL_USERINFO.sub("", text))
 
 
 def create_json_object_parser(option_name: str) -> Callable[[str], dict[str, object]]:

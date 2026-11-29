@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sys
 from contextlib import AsyncExitStack
 from functools import partial
 from logging.handlers import RotatingFileHandler
@@ -35,14 +36,18 @@ from .utilities import (
     create_enum_parser,
     create_json_object_parser,
     get_realtime_tts_speed,
+    parse_api_key,
+    parse_base_url,
     parse_finite_float,
     parse_non_negative_int,
     parse_positive_int,
     parse_voice_labels,
+    public_url,
     validate_realtime_stt_extra_body,
     validate_realtime_tts_extra_body,
     validate_stt_extra_body,
     validate_tts_extra_body,
+    without_url_credentials,
 )
 
 
@@ -63,6 +68,24 @@ def _prune_stale_log_backups(log_file, backup_count):
         next_index += 1
 
 
+class _CredentialFreeFormatter(logging.Formatter):
+    """
+    The default log format, without the credentials of a URL in a message or a traceback: at INFO httpx2 logs the URL
+    of each request, and a failed one's error quotes it.
+    """
+
+    def __init__(self):
+        super().__init__(logging.BASIC_FORMAT)
+
+    def format(self, record):
+        return without_url_credentials(super().format(record))
+
+
+def _with_formatter(handler: logging.Handler) -> logging.Handler:
+    handler.setFormatter(_CredentialFreeFormatter())
+    return handler
+
+
 def configure_logging(
     level,
     log_file=None,
@@ -74,20 +97,19 @@ def configure_logging(
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
 
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    handlers: list[logging.Handler] = [_with_formatter(logging.StreamHandler())]
     if log_file:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
         # RotatingFileHandler only manages the backups within its own count, so lower a leftover larger count here
         if max_bytes > 0:
             _prune_stale_log_backups(log_file, backup_count)
-        handlers.append(
-            RotatingFileHandler(
-                log_file,
-                maxBytes=max_bytes,
-                backupCount=backup_count,
-                encoding="utf-8",
-            )
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
         )
+        handlers.append(_with_formatter(file_handler))
 
     logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
 
@@ -148,12 +170,14 @@ async def main():
     # STT configuration
     parser.add_argument(
         "--stt-openai-key",
+        type=parse_api_key,
         required=False,
         default=os.getenv("STT_OPENAI_KEY", None),
         help="OpenAI API key for speech-to-text",
     )
     parser.add_argument(
         "--stt-openai-url",
+        type=parse_base_url,
         default=os.getenv("STT_OPENAI_URL", DEFAULT_OPENAI_BASE_URL),
         help="Custom OpenAI API base URL for STT",
     )
@@ -225,12 +249,14 @@ async def main():
     # TTS configuration
     parser.add_argument(
         "--tts-openai-key",
+        type=parse_api_key,
         required=False,
         default=os.getenv("TTS_OPENAI_KEY", None),
         help="OpenAI API key for text-to-speech",
     )
     parser.add_argument(
         "--tts-openai-url",
+        type=parse_base_url,
         default=os.getenv("TTS_OPENAI_URL", DEFAULT_OPENAI_BASE_URL),
         help="Custom OpenAI API base URL for TTS",
     )
@@ -431,7 +457,7 @@ async def main():
                 _logger.warning(
                     "TTS Realtime models are written for the official OpenAI Realtime API; "
                     "%s (%s backend) must implement /v1/realtime the same way for %s to work",
-                    args.tts_openai_url,
+                    public_url(args.tts_openai_url),
                     tts_client.backend,
                     args.tts_realtime_models,
                 )
@@ -450,7 +476,7 @@ async def main():
             create_asr_programs(
                 args.stt_models,
                 args.stt_streaming_models,
-                args.stt_openai_url,
+                public_url(args.stt_openai_url),
                 args.languages,
                 stt_realtime_models=args.stt_realtime_models,
             )
@@ -467,7 +493,7 @@ async def main():
                     tts_models,
                     args.tts_streaming_models,
                     args.tts_voices,
-                    args.tts_openai_url,
+                    public_url(args.tts_openai_url),
                     args.languages,
                     openai_realtime_models=openai_realtime_tts_models,
                     official_openai=tts_client is not None and tts_client.is_official_openai,
@@ -617,4 +643,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except Exception:
+        # Logged rather than left to the interpreter, which would print the credentials of a URL in the error
+        logging.getLogger(__name__).critical("Wyoming OpenAI stopped on an error", exc_info=True)
+        sys.exit(1)
