@@ -27,8 +27,8 @@ services:
     ports:
       - "8080:8080"
     # The four volumes of LocalAI's own compose file. /backends holds the backends that come with the models, about
-    # 2 GB, built for this image: to move to another kind of image (CPU, AMD, ...), or to refresh them, remove the
-    # localai-backends volume. /data also keeps the audio of every reply LocalAI speaks, in /data/generated.
+    # 2 GB, built for this kind of image: to move to another (CPU, AMD, ...), or to refresh them, see the README. /data
+    # also keeps the audio of every reply LocalAI speaks, in /data/generated.
     volumes:
       - localai-models:/models
       - localai-config:/configuration
@@ -79,7 +79,7 @@ services:
             [ "$$processed" = true ] && break
             sleep 5
           done
-          error=$$(echo "$$job" | jq -r '.error // empty')
+          error=$$(echo "$$job" | jq -r 'if .cancelled then "cancelled" else .error // empty end')
           [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in an hour}"; return 1; }
         }
         failed=""
