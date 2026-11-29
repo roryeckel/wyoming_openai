@@ -1543,6 +1543,22 @@ async def test_main_warns_of_a_home_assistant_url_without_a_token(monkeypatch, c
 
 
 @pytest.mark.asyncio
+async def test_main_warns_of_a_home_assistant_token_without_a_url(monkeypatch, caplog):
+    """Test the proxy starts without names, as the compose examples share a token but not the URL."""
+    monkeypatch.setenv("STT_HASS_TOKEN", "secret-token")
+    monkeypatch.delenv("STT_HASS_URL", raising=False)
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        names, _, started = await _capture_hass_settings(monkeypatch)
+
+    assert names is None
+    assert started == []
+    assert "is set without --stt-hass-url (STT_HASS_URL)" in caplog.text
+    assert "secret-token" not in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("names_on", "warned"), [(True, True), (False, False)])
 async def test_main_warns_of_names_for_a_distil_whisper_model(monkeypatch, caplog, names_on, warned):
     """Test a prompt of names is reported as unhelpful for Distil-Whisper, as wyoming-faster-whisper does."""
@@ -1603,7 +1619,6 @@ async def test_main_accepts_no_prompt_token_limit(monkeypatch):
     ("cli_args", "message"),
     [
         (["--stt-hass-token", "t", "--stt-hass-url", "ftp://ha"], "Home Assistant URL must be"),
-        (["--stt-hass-token", "t"], "--stt-hass-url (STT_HASS_URL) is required"),
         (["--stt-prompt-max-tokens", "-1"], "--stt-prompt-max-tokens"),
         (["--stt-prompt-max-tokens", "lots"], "--stt-prompt-max-tokens"),
         (["--stt-transcript-names", "maybe"], "--stt-transcript-names"),

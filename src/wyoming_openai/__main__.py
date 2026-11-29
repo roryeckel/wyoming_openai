@@ -256,14 +256,14 @@ async def main():
         "--stt-hass-token",
         default=env_default("STT_HASS_TOKEN"),
         help=(
-            "Long-lived access token of a Home Assistant administrator. When set, the names of the entities, areas "
-            "and floors exposed to Assist are added to the STT prompt after --stt-prompt"
+            "Long-lived access token of a Home Assistant administrator. With --stt-hass-url, the names of the "
+            "entities, areas and floors exposed to Assist are added to the STT prompt after --stt-prompt"
         ),
     )
     parser.add_argument(
         "--stt-hass-url",
         default=env_default("STT_HASS_URL"),
-        help="Home Assistant URL, such as http://homeassistant.local:8123; required with a Home Assistant token",
+        help="Home Assistant URL, such as http://homeassistant.local:8123; needed with --stt-hass-token to read names",
     )
 
     # TTS configuration
@@ -399,9 +399,7 @@ async def main():
         parser.error(str(exc))
 
     hass_names: HomeAssistantNames | None = None
-    if args.stt_hass_token and stt_requested:
-        if not args.stt_hass_url:
-            parser.error("--stt-hass-url (STT_HASS_URL) is required with a Home Assistant token")
+    if args.stt_hass_token and args.stt_hass_url and stt_requested:
         try:
             hass_names = HomeAssistantNames(args.stt_hass_token, args.stt_hass_url)
         except ValueError as exc:
@@ -434,6 +432,12 @@ async def main():
 
     if args.stt_hass_token and not stt_requested:
         _logger.warning("A Home Assistant token is set but unused: no STT models are configured")
+    # Not an error: the compose examples share the token through .env, but each sets the URL itself
+    if args.stt_hass_token and not args.stt_hass_url and stt_requested:
+        _logger.warning(
+            "--stt-hass-token (STT_HASS_TOKEN) is set without --stt-hass-url (STT_HASS_URL), so no Home Assistant "
+            "names are read"
+        )
     if args.stt_hass_url and not args.stt_hass_token and stt_requested:
         _logger.warning(
             "--stt-hass-url (STT_HASS_URL) is set without --stt-hass-token (STT_HASS_TOKEN), so no Home Assistant "
