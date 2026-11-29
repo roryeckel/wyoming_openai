@@ -208,6 +208,20 @@ docker compose -p ha_live_provider down
 
 The tests check that the provider proxy is running, and is the one `HA_LIVE_PROVIDER` names.
 
+**With names.** The proxies send no names unless they are given a token for the stack's Home Assistant, so a change to
+name biasing needs one. With the stack up, the helper onboards Home Assistant if the suite hasn't yet, and writes a
+one-day token to the gitignored `tests/ha_e2e/.state/live/hass.env`. Pass that file to every command that creates a
+proxy, of any lane, and recreate the ones already running:
+
+```bash
+python tests/ha_e2e/live_token.py
+docker compose --env-file tests/ha_e2e/.state/live/hass.env -f tests/ha_e2e/live/docker-compose.yml up -d --wait --no-deps --force-recreate proxy proxy_limited proxy_unlimited proxy_limited_debug
+```
+
+Each proxy then logs `Read N names from Home Assistant`; check that N is not 0 before trusting a run with names. A
+proxy recreated without the file goes back to sending no names. The token goes with the stack's volume, so run the
+helper again after `down -v`.
+
 **Reading the results.** Each run's folder holds `summary.md`, `summary.json`, and every reply's audio. To tell
 whether a failure is the change's, run the same case on `main`: build it as `wyoming_openai:live-main` in a worktree of
 `main`, recreate the proxies with it, and run the case again. `--no-deps` leaves Speaches as it is, on the CPU or the
