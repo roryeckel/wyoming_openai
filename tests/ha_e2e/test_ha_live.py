@@ -839,8 +839,8 @@ async def test_stuck_client_frees_the_tts_slot(live: Live, proxy: Proxy) -> None
     A client that stops reading while it holds the only TTS slot fails within the client write limit, and a
     satellite waiting for the slot is answered after it. With that client still connected, the proxy still stops
     promptly and cleanly. On LIMITED_DEBUG the proxy's log also shows the satellite's request admitted only after the
-    release. The OpenAI proxy logs at INFO, where no line names the request, so there the case checks the write limit
-    and the stop with Realtime TTS; the limit's queueing does not depend on the TTS backend.
+    release. The OpenAI proxy logs at INFO, which does not show when a request is admitted, so there the case checks the
+    write limit and the stop with Realtime TTS; the limit's queueing does not depend on the TTS backend.
     """
 
     text = "The kitchen lights are on, and the garage door is closed."
