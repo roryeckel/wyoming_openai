@@ -21,7 +21,7 @@ services:
 
   localai:
     container_name: localai
-    image: localai/localai:latest-gpu-nvidia-cuda12
+    image: localai/localai:latest-gpu-nvidia-cuda-12
     restart: unless-stopped
     ports:
       - "8080:8080"

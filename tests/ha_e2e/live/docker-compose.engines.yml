@@ -44,8 +44,10 @@ services:
   # at once, then checks LocalAI lists the models by their config names:
   # - the whisper and piper backends, which current LocalAI images do not ship;
   # - the models, from LocalAI's gallery;
-  # - the voices' configs pointed at cpu-piper: on the NVIDIA image, LocalAI maps the piper backend the gallery
-  #   names to an empty path ("received empty target"), and LocalAI reads the edited configs only after a restart.
+  # - the voices' configs pointed at cpu-piper: LocalAI v3.2.2's NVIDIA image maps the piper backend the gallery
+  #   names to an empty path ("received empty target"); v5.1.0's does not. The restart is needed either way: LocalAI
+  #   reads the edited configs only then, and v5.1.0 can leave the piper name unregistered until one ("backend not
+  #   found: piper").
   # providers/localai.env has the commands: run it once LocalAI is up, then restart LocalAI.
   init-localai:
     profiles: [localai]
