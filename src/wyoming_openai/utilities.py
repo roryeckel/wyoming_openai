@@ -471,9 +471,9 @@ _CREDENTIAL_NAMES = ("authorization", "cookie", "api-key", "api_key", "apikey", 
 # How libraries log such a value at DEBUG: websockets logs a header and the path of a request as lines of their own, and
 # a JSON message with its middle left out; httpcore2 logs response headers as a list of tuples of bytes, and a proxy's
 # user name and password as one. The last is h11's error for a header that cannot be sent.
-_HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: ).*")
-_HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?)""")
-_JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")(?:[^"\\\n]|\\.)*+''')
+_HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: )(.*)")
+_HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )(b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?))""")
+_JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")((?:[^"\\\n]|\\.)*+)''')
 _REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
 _PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
 _ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
@@ -485,6 +485,9 @@ _MIN_SECRET_LENGTH = 16
 def _censor_named_value(match: re.Match[str]) -> str:
     if any(name in match[2].lower() for name in _CREDENTIAL_NAMES):
         return f"{match[1]}{match[2]}{match[3]}..."
+    if match[2].lower() == "location":
+        # A redirect without a host in it, which can repeat the query of the configured URL
+        return match[1] + match[2] + match[3] + _QUERY_OR_FRAGMENT.sub(r"\1...", match[4], count=1)
     return match[0]
 
 
@@ -494,9 +497,11 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     A library that logs a credential in another form needs a rule of its own here. Like without_url_credentials(), it
     takes linear time.
     """
-    for secret in secrets:
-        if secret and len(secret) >= _MIN_SECRET_LENGTH:
-            text = text.replace(secret, "...")
+    secrets = [secret for secret in secrets if secret and len(secret) >= _MIN_SECRET_LENGTH]
+    # As repr() and JSON show them as well, and the longest first, as one can be the start of another
+    shown = {form for secret in secrets for form in (secret, repr(secret)[1:-1], json.dumps(secret)[1:-1])}
+    for secret in sorted(shown, key=len, reverse=True):
+        text = text.replace(secret, "...")
     text = without_url_credentials(text)
     for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
         text = pattern.sub(_censor_named_value, text)

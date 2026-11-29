@@ -339,6 +339,13 @@ async def test_debug_log_leaves_out_the_credentials_of_a_realtime_url(tmp_path, 
         assert leaked not in log
 
 
+def test_without_credentials_finds_a_key_in_another_and_as_repr_and_json_show_it():
+    short, long, odd = "sk-aaaaaaaaaaaaaaaa", "sk-aaaaaaaaaaaaaaaa-longer", "k'ey\\with\"quote\u200b12345"
+    text = f"{short} {long} {odd!r} {json.dumps(odd)}"
+
+    assert without_credentials(text, [short, long, odd]) == "... ... '...' \"...\""
+
+
 def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
     log_path = tmp_path / "wyoming_openai.log"
     with _configured_logging("DEBUG", log_path, secrets=[FAKE_API_KEY, "none", "", None]):
@@ -355,6 +362,9 @@ def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
         ("< Set-Cookie: a=b; path=/\n< Date: today", "< Set-Cookie: ...\n< Date: today"),
         ("> X-Goog-Api-Key: x", "> X-Goog-Api-Key: ..."),
         ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
+        ("< Location: /v1/realtime/z?api-key=x&model=m", "< Location: /v1/realtime/z?..."),
+        ("< Location: /v1/realtime/z", "< Location: /v1/realtime/z"),
+        ("[(b'Location', b'/v1/z?api-key=x'), (b'x', b'y')]", "[(b'Location', b'/v1/z?...), (b'x', b'y')]"),
         ("> GET /v1/realtime?model=m HTTP/1.1", "> GET /v1/realtime?... HTTP/1.1"),
         ("[(b'Set-Cookie', b'a=\\'\"b'), (b'date', b'today')]", "[(b'Set-Cookie', ...), (b'date', b'today')]"),
         ("""[(b'cookie', b"a='b"), (b'x', b'y')]""", "[(b'cookie', ...), (b'x', b'y')]"),
