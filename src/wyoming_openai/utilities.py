@@ -502,9 +502,10 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     shown = {form for secret in secrets for form in (secret, repr(secret)[1:-1], json.dumps(secret)[1:-1])}
     for secret in sorted(shown, key=len, reverse=True):
         text = text.replace(secret, "...")
-    text = without_url_credentials(text)
+    # Before the URLs: censoring a URL's query takes the end of the header it is in along
     for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
         text = pattern.sub(_censor_named_value, text)
+    text = without_url_credentials(text)
     text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
     for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
         text = pattern.sub(r"\1...", text)

@@ -364,6 +364,8 @@ def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
         ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
         ("< Location: /v1/realtime/z?api-key=x&model=m", "< Location: /v1/realtime/z?..."),
         ("< Location: /v1/realtime/z", "< Location: /v1/realtime/z"),
+        ("[(b'Location', b'http://h/?y=1'), (b'cookie', b's=1')]", "[(b'Location', b'http://h/?... (b'cookie', ...)]"),
+        ("[(b'csp', b'uri https://h/?x=1'), (b'cookie', b's=1')]", "[(b'csp', b'uri https://h/?... (b'cookie', ...)]"),
         ("[(b'Location', b'/v1/z?api-key=x'), (b'x', b'y')]", "[(b'Location', b'/v1/z?...), (b'x', b'y')]"),
         ("> GET /v1/realtime?model=m HTTP/1.1", "> GET /v1/realtime?... HTTP/1.1"),
         ("[(b'Set-Cookie', b'a=\\'\"b'), (b'date', b'today')]", "[(b'Set-Cookie', ...), (b'date', b'today')]"),
