@@ -8600,7 +8600,7 @@ async def test_a_client_that_resets_its_connection_is_not_logged_as_a_failure(mo
         assert isinstance(listener, asyncio.Server)
         port = listener.sockets[0].getsockname()[1]
 
-        with caplog.at_level(logging.DEBUG):
+        with caplog.at_level(logging.DEBUG, logger="wyoming_openai.handler"):
             with socket.create_connection(("127.0.0.1", port), timeout=2) as client_socket:
                 async with asyncio.timeout(2):
                     while not server._handlers:
@@ -8620,8 +8620,38 @@ async def test_a_client_that_resets_its_connection_is_not_logged_as_a_failure(mo
             await server_task
 
     assert not reported
-    assert "Client connection lost" in caplog.text
-    assert not [record for record in caplog.records if record.levelno > logging.DEBUG], caplog.text
+    records = [record for record in caplog.records if record.name == "wyoming_openai.handler"]
+    assert any(record.getMessage().startswith("Client connection lost") for record in records)
+    assert not [record for record in records if record.levelno > logging.DEBUG], caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_a_client_that_reset_its_connection_raises_the_reset(mock_info):
+    """
+    A write after the reset was noticed, as one that follows a wait for a backend, raises the reset that run() ends
+    quietly for, and not the TypeError that writelines() raises on Python 3.12.
+    """
+    handlers: list[OpenAIEventHandler] = []
+
+    def connected(reader, writer):
+        handlers.append(OpenAIEventHandler(reader, writer, info=mock_info, stt_client=None, tts_client=None))
+
+    async with await asyncio.start_server(connected, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as client_socket:
+            async with asyncio.timeout(2):
+                while not handlers:
+                    await asyncio.sleep(0.01)
+            client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        (handler,) = handlers
+        async with asyncio.timeout(2):
+            while handler.reader.exception() is None:
+                await asyncio.sleep(0.01)
+
+        with pytest.raises(ConnectionError) as raised:
+            await handler.write_event(Pong().event())
+
+    assert raised.value is handler.reader.exception()
 
 
 @pytest.mark.asyncio

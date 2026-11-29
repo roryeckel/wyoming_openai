@@ -2777,12 +2777,17 @@ class OpenAIEventHandler(AsyncEventHandler):
         else:
             _LOGGER.debug("Outgoing event type %s", event.type)
 
+        # Before the write too: on Python 3.12, writelines() on a connection already lost raises a TypeError instead
+        self._raise_if_client_connection_lost()
         try:
             await super().write_event(event)
         except ConnectionError:
-            # A write that is the first to notice raises a new "Connection lost", so the error the connection was lost
-            # with is raised instead, which gives the cause
-            lost = self.reader.exception()
-            if isinstance(lost, ConnectionError):
-                raise lost from None
+            # A write that is the first to notice raises a new "Connection lost", which does not give the cause
+            self._raise_if_client_connection_lost()
             raise
+
+    def _raise_if_client_connection_lost(self) -> None:
+        """Raise the error the client connection was lost with, if it was reset, which run() ends quietly for."""
+        lost = self.reader.exception()
+        if isinstance(lost, ConnectionError):
+            raise lost from None
