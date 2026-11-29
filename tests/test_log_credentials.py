@@ -3,9 +3,12 @@
 import http.server
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
+import time
+from logging.handlers import RotatingFileHandler
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +16,7 @@ from conftest import WYOMING_CONFIG_ENV_PREFIXES
 
 import wyoming_openai.__main__ as main_module
 from wyoming_openai.compatibility import CustomAsyncOpenAI
-from wyoming_openai.utilities import parse_api_key, parse_base_url, public_url, without_url_credentials
+from wyoming_openai.utilities import public_url, validate_base_url, without_url_credentials
 
 SECRET = "fakesecret"
 
@@ -72,7 +75,7 @@ def test_server_leaves_url_credentials_out_of_the_log_and_a_crash(tmp_path, fail
 
     assert returncode == 1
     for text in (printed, log):
-        assert f"HTTP Request: GET http://127.0.0.1:{port}/v1" in text
+        assert re.search(rf"HTTP Request: GET http://(\.\.\.@)?127\.0\.0\.1:{port}/v1", text)
         assert "Failed to fetch /audio/voices" in text
         assert "Wyoming OpenAI stopped on an error" in text
         assert text.count("HTTPStatusError: Client error '404") == 2
@@ -83,8 +86,12 @@ def test_server_leaves_url_credentials_out_of_the_log_and_a_crash(tmp_path, fail
 
 
 @pytest.mark.asyncio
-async def test_main_leaves_url_credentials_out_of_the_info_event(monkeypatch):
-    """The URLs are the attribution of every model and voice, which each Wyoming client that asks is sent."""
+async def test_main_leaves_url_credentials_out_of_the_info_event(monkeypatch, caplog):
+    """
+    The URLs are the attribution of every model and voice, which each Wyoming client that asks is sent. They are the
+    configured ones, where a space is not percent-encoded, so the log's own redaction would not find the password.
+    """
+    caplog.set_level(logging.INFO)
     clients = []
     infos = []
 
@@ -112,12 +119,12 @@ async def test_main_leaves_url_credentials_out_of_the_info_event(monkeypatch):
     monkeypatch.setattr(main_module, "OpenAIEventHandler", lambda *args, **kwargs: infos.append(kwargs["info"]))
     for name in [name for name in os.environ if name.startswith(WYOMING_CONFIG_ENV_PREFIXES)]:
         monkeypatch.delenv(name)
-    url = f"http://user:{SECRET}@127.0.0.1:1/v1?api-key={SECRET}"
+    url = f"http://user:a {SECRET}@127.0.0.1:1/v1?api-key={SECRET}#{SECRET}"
     monkeypatch.setattr(
         sys,
         "argv",
         ["wyoming_openai", "--stt-models", "a", "--stt-streaming-models", "b", "--stt-realtime-models", "c"]
-        + ["--tts-models", "d", "--tts-streaming-models", "e", "--tts-voices", "voice"]
+        + ["--tts-models", "d", "--tts-streaming-models", "e", "--tts-realtime-models", "f", "--tts-voices", "marin"]
         + ["--stt-backend", "OPENAI", "--tts-backend", "OPENAI", "--stt-openai-url", url, "--tts-openai-url", url],
     )
 
@@ -126,23 +133,27 @@ async def test_main_leaves_url_credentials_out_of_the_info_event(monkeypatch):
     assert [client["base_url"] for client in clients] == [url, url]
     sent = str(infos[0].event().data)
     assert "http://127.0.0.1:1/v1" in sent
-    assert SECRET not in sent
+    assert "TTS Realtime models are written for the official OpenAI Realtime API; http://127.0.0.1:1/v1" in caplog.text
+    assert SECRET not in sent + caplog.text
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("GET http://user:pw@host:80/v1/models", "GET http://host:80/v1/models"),
-        ("GET http://token@host/v1", "GET http://host/v1"),
-        ("GET https://user:p@w:'x@host/v1", "GET https://host/v1"),
-        ("wss://user:pw@host/v1/realtime?model=m", "wss://host/v1/realtime?..."),
-        ("socks5://user:pw@proxy:1080", "socks5://proxy:1080"),
-        ("GET http://host/v1?api-key=x models", "GET http://host/v1?... models"),
-        ("http://a:b@one/ http://c:d@two/?e=f", "http://one/ http://two/?..."),
-        ("http://one/,http://c:d@two/", "http://one/,http://two/"),
+        ("GET http://user:pw@host:80/v1/models", "GET http://...@host:80/v1/models"),
+        ("GET http://token@host/v1", "GET http://...@host/v1"),
+        ("GET https://user:p@w:'x,[y]@host/v1", "GET https://...@host/v1"),
+        ("wss://user:pw@host/v1/realtime?model=m", "wss://...@host/v1/realtime?..."),
+        ("socks5://user:pw@proxy:1080", "socks5://...@proxy:1080"),
+        ("GET HTTP://host/v1?api-key=x models", "GET HTTP://host/v1?... models"),
+        ("http://host/v1#pw@host?x", "http://host/v1#..."),
+        ("http://a:b@one/ http://c:d@two/?e=f", "http://...@one/ http://...@two/?..."),
+        ("http://one/,http://c:d@two/?e", "http://one/,http://...@two/?..."),
+        ('{"url":"http://host","email":"me@example.com"}', '{"url":"http://host","email":"me@example.com"}'),
+        ('<a href="http://h/?q">x</a><b>', '<a href="http://h/?...">x</a><b>'),
         ("http://host/v1/audio/speech", "http://host/v1/audio/speech"),
         ("http://host/users/me@example.com", "http://host/users/me@example.com"),
-        ("me@example.com asked why?", "me@example.com asked why?"),
+        ("me@example.com asked why? #1", "me@example.com asked why? #1"),
         ("", ""),
     ],
 )
@@ -150,12 +161,24 @@ def test_without_url_credentials(text, expected):
     assert without_url_credentials(text) == expected
 
 
+@pytest.mark.parametrize("piece", ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#"])
+def test_without_url_credentials_takes_linear_time(piece):
+    """A client decides on part of what is logged, so a message it makes long must not block the server."""
+    started = time.perf_counter()
+    without_url_credentials(piece * (300_000 // len(piece)))
+
+    assert time.perf_counter() - started < 2  # Less than 0.1 seconds, but more than 30 when it is quadratic
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
         ("http://host:80/v1", "http://host:80/v1"),
         ("http://user:my p@ss@host:80/v1", "http://host:80/v1"),
+        ("http://user:p[w]@[::1]:80/v1", "http://[::1]:80/v1"),
         ("https://host/v1?api-key=x", "https://host/v1"),
+        ("http://user:12#pw@host/v1", "http://user:12"),
+        ("//user:pw@host/v1", "//host/v1"),
         ("", ""),
     ],
 )
@@ -171,14 +194,6 @@ async def test_listed_voices_have_a_public_url():
     assert {voice.attribution.url for voice in voices} == {"http://host/v1/"}
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [("sk-key", "sk-key"), ("sk-key\n", "sk-key"), (" \tsk-key\r\n", "sk-key"), ("two words", "two words"), (" ", "")],
-)
-def test_parse_api_key_strips_whitespace(value, expected):
-    assert parse_api_key(value) == expected
-
-
 async def _refusal(monkeypatch, capsys, *cli_args):
     """All that main() prints when it refuses its arguments."""
     monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
@@ -190,31 +205,79 @@ async def _refusal(monkeypatch, capsys, *cli_args):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("option", ["--stt-openai-key", "--tts-openai-key"])
+@pytest.mark.parametrize("service", ["stt", "tts"])
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "\v", "\f", "\0"])
-async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypatch, capsys, option, separator):
-    printed = await _refusal(monkeypatch, capsys, option, f"{SECRET}{separator}{SECRET}")
+async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypatch, capsys, service, separator):
+    key = f"{SECRET}{separator}{SECRET}"
 
-    assert f"argument {option}: must not contain a line break or a NUL character" in printed
+    printed = await _refusal(monkeypatch, capsys, f"--{service}-models", "m", f"--{service}-openai-key", key)
+
+    assert f"--{service}-openai-key must not contain a line break or a NUL character" in printed
     assert SECRET not in printed
-
-
-@pytest.mark.parametrize("url", ["http://host/v1", "http://user:pw@host:80/v1?a=b", "http://[::1]:8000/v1", ""])
-def test_parse_base_url_keeps_the_url(url):
-    assert parse_base_url(url) == url
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("option", ["--stt-openai-url", "--tts-openai-url"])
-@pytest.mark.parametrize("password", [f"{SECRET}#x", f"{SECRET}/x", f"{SECRET}?x"])
-async def test_main_refuses_a_url_with_an_unescaped_password_without_printing_it(
-    monkeypatch, capsys, option, password
-):
-    """The host part of such a URL ends inside the password, whose start is taken for a port."""
-    printed = await _refusal(monkeypatch, capsys, option, f"http://user:{password}@127.0.0.1:1/v1")
+@pytest.mark.parametrize("service", ["stt", "tts"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        # A password with a special character: the host part of the URL ends there, and its start is taken for the port
+        f"http://user:{SECRET}#x@127.0.0.1:1/v1",
+        f"http://user:{SECRET}/x@127.0.0.1:1/v1",
+        f"http://user:{SECRET}?x@127.0.0.1:1/v1",
+        # No host, so the user name and password are not recognized
+        f"user:{SECRET}@127.0.0.1:1/v1",
+        f"http:/user:{SECRET}@127.0.0.1:1/v1",
+        f" http://user:{SECRET}@127.0.0.1:1/v1",
+        f"http://user:{SECRET}@/v1",
+    ],
+)
+async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monkeypatch, capsys, service, url):
+    printed = await _refusal(monkeypatch, capsys, f"--{service}-models", "m", f"--{service}-openai-url", url)
 
-    assert f"argument {option}: not a valid URL" in printed
+    assert f"--{service}-openai-url must be a URL with a valid host and port" in printed
     assert SECRET not in printed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host/v1",
+        "http://user:pw@host:80/v1?a=b",
+        "http://user:p[w@host/v1",
+        "http://user:p@w＃@host/v1",
+        "http://[::1]:8000/v1",
+        "http://host:/v1",
+        "//host/v1",
+        "",
+        None,
+    ],
+)
+def test_validate_base_url_accepts_what_the_client_does(url):
+    if url:
+        CustomAsyncOpenAI(base_url=url)
+
+    validate_base_url("--stt-openai-url", url)
+
+
+@pytest.mark.asyncio
+async def test_main_ignores_the_key_and_url_of_a_service_that_is_not_requested(monkeypatch):
+    monkeypatch.setattr(main_module, "configure_logging", Mock(side_effect=RuntimeError("past the checks")))
+    for name in [name for name in os.environ if name.startswith(WYOMING_CONFIG_ENV_PREFIXES)]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("STT_OPENAI_URL", "http://your-host:port/v1")
+    monkeypatch.setenv("STT_OPENAI_KEY", "two\nlines")
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--tts-models", "m"])
+
+    with pytest.raises(RuntimeError, match="past the checks"):
+        await main_module.main()
+
+
+def test_server_exits_as_before_when_it_refuses_its_arguments(tmp_path):
+    returncode, printed, _ = _run_server(tmp_path / "wyoming_openai.log", "--tts-concurrent-requests", "-1")
+
+    assert returncode == 2
+    assert "stopped on an error" not in printed
 
 
 @pytest.mark.asyncio
@@ -250,7 +313,35 @@ def test_configure_logging_formats_every_handler_without_url_credentials(tmp_pat
     record = logging.LogRecord("httpx2", logging.INFO, "", 0, "GET %s", (f"http://user:{SECRET}@host/",), None)
 
     try:
-        assert [handler.format(record) for handler in configured["handlers"]] == ["INFO:httpx2:GET http://host/"] * 2
+        assert [handler.format(record) for handler in configured["handlers"]] == [
+            "INFO:httpx2:GET http://...@host/"
+        ] * 2
     finally:
         for handler in configured["handlers"]:
             handler.close()
+
+
+@pytest.mark.parametrize("failing", [logging.StreamHandler, RotatingFileHandler])
+def test_a_handler_that_cannot_log_leaves_url_credentials_out_of_its_error(tmp_path, monkeypatch, capsys, failing):
+    """Logging prints the message's arguments, and with them every exception that was being handled."""
+    configured = {}
+    monkeypatch.setattr(main_module.logging, "basicConfig", lambda **kwargs: configured.update(kwargs))
+    main_module.configure_logging("INFO", str(tmp_path / "wyoming_openai.log"))
+    handler = next(handler for handler in configured["handlers"] if type(handler) is failing)
+    monkeypatch.setattr(handler, "format", Mock(side_effect=OSError("the disk is full")))
+    record = logging.LogRecord("httpx2", logging.INFO, "", 0, "GET %s", (f"http://host/?api-key={SECRET}",), None)
+
+    try:
+        raise ValueError(f"failed for url 'http://user:{SECRET}@host/'")
+    except ValueError:
+        handler.emit(record)
+    finally:
+        for handler in configured["handlers"]:
+            handler.close()
+
+    printed = capsys.readouterr().err
+    assert "--- Logging error ---" in printed
+    assert "the disk is full" in printed
+    assert "http://host/?..." in printed
+    assert "http://...@host/" in printed
+    assert SECRET not in printed

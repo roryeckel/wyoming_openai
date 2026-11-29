@@ -1,5 +1,7 @@
 import argparse
 import asyncio
+import contextlib
+import io
 import logging
 import os
 import sys
@@ -36,13 +38,13 @@ from .utilities import (
     create_enum_parser,
     create_json_object_parser,
     get_realtime_tts_speed,
-    parse_api_key,
-    parse_base_url,
     parse_finite_float,
     parse_non_negative_int,
     parse_positive_int,
     parse_voice_labels,
     public_url,
+    validate_api_key,
+    validate_base_url,
     validate_realtime_stt_extra_body,
     validate_realtime_tts_extra_body,
     validate_stt_extra_body,
@@ -81,7 +83,19 @@ class _CredentialFreeFormatter(logging.Formatter):
         return without_url_credentials(super().format(record))
 
 
-def _with_formatter(handler: logging.Handler) -> logging.Handler:
+def _without_credentials[HandlerT: logging.Handler](handler: HandlerT) -> HandlerT:
+    """Keep the credentials of a URL out of what a handler logs, and of what it prints when it cannot log."""
+
+    def handle_error(record: logging.LogRecord) -> None:
+        # Logging prints the message's arguments and every exception that was being handled
+        printed = io.StringIO()
+        with contextlib.redirect_stderr(printed):
+            logging.Handler.handleError(handler, record)
+        if sys.stderr:
+            with contextlib.suppress(OSError):
+                sys.stderr.write(without_url_credentials(printed.getvalue()))
+
+    handler.handleError = handle_error
     handler.setFormatter(_CredentialFreeFormatter())
     return handler
 
@@ -97,7 +111,7 @@ def configure_logging(
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
 
-    handlers: list[logging.Handler] = [_with_formatter(logging.StreamHandler())]
+    handlers: list[logging.Handler] = [_without_credentials(logging.StreamHandler())]
     if log_file:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
         # RotatingFileHandler only manages the backups within its own count, so lower a leftover larger count here
@@ -109,7 +123,7 @@ def configure_logging(
             backupCount=backup_count,
             encoding="utf-8",
         )
-        handlers.append(_with_formatter(file_handler))
+        handlers.append(_without_credentials(file_handler))
 
     logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
 
@@ -170,14 +184,13 @@ async def main():
     # STT configuration
     parser.add_argument(
         "--stt-openai-key",
-        type=parse_api_key,
+        type=str.strip,  # A secret file ends in a newline, for example, which cannot be sent in a header
         required=False,
         default=os.getenv("STT_OPENAI_KEY", None),
         help="OpenAI API key for speech-to-text",
     )
     parser.add_argument(
         "--stt-openai-url",
-        type=parse_base_url,
         default=os.getenv("STT_OPENAI_URL", DEFAULT_OPENAI_BASE_URL),
         help="Custom OpenAI API base URL for STT",
     )
@@ -249,14 +262,13 @@ async def main():
     # TTS configuration
     parser.add_argument(
         "--tts-openai-key",
-        type=parse_api_key,
+        type=str.strip,
         required=False,
         default=os.getenv("TTS_OPENAI_KEY", None),
         help="OpenAI API key for text-to-speech",
     )
     parser.add_argument(
         "--tts-openai-url",
-        type=parse_base_url,
         default=os.getenv("TTS_OPENAI_URL", DEFAULT_OPENAI_BASE_URL),
         help="Custom OpenAI API base URL for TTS",
     )
@@ -370,11 +382,15 @@ async def main():
 
     try:
         if stt_requested:
+            validate_api_key("--stt-openai-key", args.stt_openai_key)
+            validate_base_url("--stt-openai-url", args.stt_openai_url)
             validate_stt_extra_body(args.stt_extra_body)
             validate_realtime_stt_extra_body(args.stt_realtime_extra_body)
         if tts_requested and args.tts_voices:
             validate_tts_extra_body(args.tts_extra_body)
         if tts_requested:
+            validate_api_key("--tts-openai-key", args.tts_openai_key)
+            validate_base_url("--tts-openai-url", args.tts_openai_url)
             # Checked even without Realtime models, so a misplaced body is reported instead of ignored
             validate_realtime_tts_extra_body(args.tts_realtime_extra_body)
     except ValueError as exc:

@@ -9,7 +9,6 @@ from collections.abc import Callable
 from enum import Enum
 from io import BytesIO
 from typing import TypeGuard
-from urllib.parse import urlsplit, urlunsplit
 
 from .const import (
     REALTIME_AUDIO_CHANNELS,
@@ -398,54 +397,71 @@ def create_enum_parser[E: Enum](enum_class: type[E], case_insensitive: bool = Tr
     return parse_enum
 
 
-def parse_api_key(value: str) -> str:
+def validate_api_key(option: str, key: str | None) -> None:
     """
-    An argparse parser for an API key. The whitespace around it is dropped, such as the newline a secret file ends in:
-    it cannot be sent in a header, and the error of a request that tries quotes the whole key.
+    Reject an API key that cannot be sent in a header: the error of each request that tried would quote the whole key.
 
     Raises:
-        argparse.ArgumentTypeError: When the key cannot be sent in a header. The value is left out of it, which argparse
-            would print for a ValueError.
+        ValueError: When the key has a line break or a NUL character in it. The key is left out of the message.
     """
-    key = value.strip()
-    if any(char in "\0\n\v\f\r" for char in key):
-        raise argparse.ArgumentTypeError("must not contain a line break or a NUL character")
-    return key
+    if key and any(char in "\0\n\v\f\r" for char in key):
+        raise ValueError(f"{option} must not contain a line break or a NUL character")
 
 
-def parse_base_url(value: str) -> str:
+# The parts of a URL up to its query or fragment, and of its host part, as the HTTP client splits them. urlsplit() is
+# stricter: it rejects a user name or password with a square bracket, for example.
+_URL_PARTS = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
+_HOST_AND_PORT = re.compile(r"(?P<host>\[.*\]|[^:]*):?(?P<port>.*)")
+
+
+def validate_base_url(option: str, url: str | None) -> None:
     """
-    An argparse parser for a base URL. A password with a character that has to be percent-encoded ends the host early,
-    so its start is taken for the port, which the error of the client for that URL quotes.
+    Reject a base URL without a valid host and port. Without its scheme, its user name and password are not recognized
+    as such, and after a password with a "/", "?" or "#" in it, the start of that password is taken for the port, which
+    the error of the HTTP client quotes.
 
     Raises:
-        argparse.ArgumentTypeError: When the URL has no valid host and port. The value is left out of it.
+        ValueError: When the host or port is not valid. The URL is left out of the message.
     """
+    if not url:
+        return
+    parts = _URL_PARTS.match(url)
+    host_and_port = _HOST_AND_PORT.fullmatch(parts["authority"].rpartition("@")[2]) if parts else None
     try:
-        _ = urlsplit(value).port
+        valid = bool(host_and_port and host_and_port["host"])
+        if host_and_port and host_and_port["port"]:
+            int(host_and_port["port"])
     except ValueError:
-        raise argparse.ArgumentTypeError(
-            "not a valid URL (a user name or password in it has to be percent-encoded)"
-        ) from None
-    return value
+        valid = False
+    if not valid:
+        raise ValueError(
+            f"{option} must be a URL with a valid host and port, such as http://localhost:8000/v1 (a special character "
+            "in a user name or password has to be percent-encoded)"
+        )
 
 
 def public_url(url: str) -> str:
-    """A configured URL as Wyoming clients and the log see it: without its user name, password and query."""
-    parts = urlsplit(url)
-    if "@" not in parts.netloc and not parts.query:
+    """A configured URL as Wyoming clients and the log see it: without its user name, password, query and fragment."""
+    parts = _URL_PARTS.match(url)
+    if parts is None or ("@" not in parts["authority"] and parts.end() == len(url)):
         return url
-    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", parts.fragment))
+    return f"{parts['scheme'] or ''}//{parts['authority'].rpartition('@')[2]}{parts['path']}"
 
 
-# What comes before the last @ of a URL's host part, and a URL's query up to the next whitespace
-_URL_USERINFO = re.compile(r"(?<=://)[^\s/?#]*@")
-_URL_QUERY = re.compile(r"((?:https?|wss?)://[^\s?]*)\?\S*", re.IGNORECASE)
+# What comes before the last @ of a URL's host part, and a URL up to the next whitespace. The HTTP client
+# percent-encodes the characters "<> in a URL, so one of them ends it.
+_USERINFO_IN_TEXT = re.compile(r"(?<=://)[^\s/?#\"<>]*@")
+_URL_IN_TEXT = re.compile(r"(?:https?|wss?)://[^\s\"<>]*", re.IGNORECASE)
+_QUERY_OR_FRAGMENT = re.compile(r"([?#]).*")
 
 
 def without_url_credentials(text: str) -> str:
-    """A text without the user name and password of each URL in it, and with "..." for a query, which can hold a key."""
-    return _URL_QUERY.sub(r"\1?...", _URL_USERINFO.sub("", text))
+    """
+    A text with "..." for the user name and password of each URL in it, and for its query and fragment, which can hold
+    a key as well. The time it takes is linear: clients decide on part of what is logged.
+    """
+    text = _USERINFO_IN_TEXT.sub("...@", text)
+    return _URL_IN_TEXT.sub(lambda url: _QUERY_OR_FRAGMENT.sub(r"\1...", url[0], count=1), text)
 
 
 def create_json_object_parser(option_name: str) -> Callable[[str], dict[str, object]]:
