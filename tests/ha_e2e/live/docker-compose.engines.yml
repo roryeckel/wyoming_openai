@@ -24,15 +24,14 @@ services:
     profiles: [localai]
     image: localai/localai:latest
     container_name: ha_live_localai
+    init: true
     restart: "no"
-    environment:
-      MODELS_PATH: /models
-      GO_TAGS: tts
     volumes:
       - localai-models:/models
       - localai-config:/configuration
-      # The backends init-localai installs, kept between runs
+      # The backends that come with the models, kept between runs
       - localai-backends:/backends
+      - localai-data:/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/readyz"]
       interval: 10s
@@ -40,15 +39,10 @@ services:
       retries: 30
       start_period: 60s
 
-  # One-shot: installs what localai.env needs, following each install job to its end, so a failed download fails it
-  # at once, then checks LocalAI lists the models by their config names:
-  # - the whisper and piper backends, which current LocalAI images do not ship;
-  # - the models, from LocalAI's gallery;
-  # - the voices' configs pointed at cpu-piper: LocalAI v3.2.2's NVIDIA image maps the piper backend the gallery
-  #   names to an empty path ("received empty target"); v5.1.0's does not. The restart is needed either way: LocalAI
-  #   reads the edited configs only then, and v5.1.0 can leave the piper name unregistered until one ("backend not
-  #   found: piper").
-  # providers/localai.env has the commands: run it once LocalAI is up, then restart LocalAI.
+  # One-shot: installs the models localai.env needs from LocalAI's gallery, which bring their backends with them,
+  # following each install job to its end, so a failed download fails it at once, then checks LocalAI lists the models
+  # by their config names. LocalAI v5.1.0 can leave the piper name unregistered until a restart ("backend not found:
+  # piper"), so providers/localai.env has the commands: run it once LocalAI is up, then restart LocalAI.
   init-localai:
     profiles: [localai]
     image: alpine:latest
@@ -56,10 +50,7 @@ services:
     restart: "no"
     environment:
       LOCALAI_URL: http://localai:8080
-      BACKENDS: whisper piper
-      MODELS: whisper-base voice-en-us-amy-low voice-en-us-ryan-medium
-    volumes:
-      - localai-models:/models
+      MODELS: whisper-small-q5_1 voice-en-us-amy-low voice-en-us-ryan-medium
     depends_on:
       localai:
         condition: service_healthy
@@ -68,34 +59,28 @@ services:
       - -c
       - |
         apk add --no-cache curl jq > /dev/null
-        # install <kind> <name>: start the install and follow its job to the end
+        # install <model>: start the install and follow its job to the end
         install() {
-          id=$$(curl -sf "$$LOCALAI_URL/$$1/apply" -H "Content-Type: application/json" \
-            -d "{\"id\": \"$$2\"}" | jq -r '.id // .uuid // empty')
-          [ -n "$$id" ] || { echo "LocalAI did not start installing $$2"; exit 1; }
+          id=$$(curl -sf --max-time 60 "$$LOCALAI_URL/models/apply" -H "Content-Type: application/json" \
+            -d "{\"id\": \"$$1\"}" | jq -r '.id // .uuid // empty')
+          [ -n "$$id" ] || { echo "LocalAI did not start installing $$1"; exit 1; }
           processed=false
           for attempt in $$(seq 180); do
-            job=$$(curl -sf "$$LOCALAI_URL/$$1/jobs/$$id")
+            job=$$(curl -sf --max-time 30 "$$LOCALAI_URL/models/jobs/$$id")
             processed=$$(echo "$$job" | jq -r '.processed')
             [ "$$processed" = true ] && break
             sleep 5
           done
-          error=$$(echo "$$job" | jq -r '.error // empty')
-          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$2: $${error:-not installed in 15 minutes}"; exit 1; }
-          echo "installed $$2"
+          error=$$(echo "$$job" | jq -r 'if .cancelled then "cancelled" else .error // empty end')
+          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in 15 minutes}"; exit 1; }
+          echo "installed $$1"
         }
-        for backend in $$BACKENDS; do install backends "$$backend"; done
-        for model in $$MODELS; do install models "$$model"; done
-        sed -i 's/^backend: piper$$/backend: cpu-piper/' /models/voice-en-us-*.yaml
-        for model in $$MODELS; do
-          case "$$model" in voice-*) ;; *) continue ;; esac
-          grep -qx 'backend: cpu-piper' "/models/$$model.yaml" || { echo "$$model: backend not set to cpu-piper"; exit 1; }
-        done
+        for model in $$MODELS; do install "$$model"; done
         listed=$$(curl -sf "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
         for model in $$MODELS; do
           echo "$$listed" | grep -qx "$$model" || { echo "LocalAI does not list $$model"; exit 1; }
         done
-        echo "LocalAI lists every model; restart it to load the voices' configs"
+        echo "LocalAI lists every model; restart it to register their backends"
 
   openai-edge-tts:
     profiles: [openai-edge-tts]
@@ -150,4 +135,5 @@ volumes:
   localai-models:
   localai-config:
   localai-backends:
+  localai-data:
   chatterbox-models:

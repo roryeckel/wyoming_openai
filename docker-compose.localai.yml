@@ -10,7 +10,7 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: http://localai:8080/v1
-      STT_MODELS: "whisper-base"
+      STT_MODELS: "whisper-small-q5_1"
       STT_BACKEND: "LOCALAI"
       TTS_OPENAI_URL: http://localai:8080/v1
       TTS_MODELS: "en-us-kathleen-low.onnx en-us-amy-low.onnx en-us-danny-low.onnx en-us-lessac-low.onnx en-us-lessac-medium.onnx en-us-libritts-high.onnx en-us-ryan-high.onnx en-us-ryan-low.onnx en-us-ryan-medium.onnx"
@@ -56,7 +56,7 @@ services:
     restart: "no"
     environment:
       LOCALAI_URL: http://localai:8080
-      WHISPER_MODEL: "whisper-base"
+      WHISPER_MODEL: "whisper-small-q5_1"
       PIPER_VOICES: "voice-en-us-kathleen-low voice-en-us-amy-low voice-en-us-danny-low voice-en-us-lessac-low voice-en-us-lessac-medium voice-en-us-libritts-high voice-en-us-ryan-high voice-en-us-ryan-low voice-en-us-ryan-medium"
     command:
       - /bin/sh
