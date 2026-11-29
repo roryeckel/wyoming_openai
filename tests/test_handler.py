@@ -8575,6 +8575,75 @@ async def test_a_connection_the_handler_ends_on_a_client_that_stopped_reading_is
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unanswered", [b"", b'{"type":"describe"}\n'], ids=["while read", "while written to"])
+async def test_a_client_that_resets_its_connection_is_not_logged_as_a_failure(mock_info, caplog, unanswered):
+    """
+    A client that resets its connection ends its handler without an exception, which nothing would retrieve, whether
+    the server notices on reading the next event or on answering one that came just before the reset.
+    """
+    mock_info.event = lambda: Event(type="info")
+    loop = asyncio.get_running_loop()
+    reported: list[dict] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+
+    def handler_factory(reader, writer):
+        return OpenAIEventHandler(reader, writer, info=mock_info, stt_client=None, tts_client=None)
+
+    server = AsyncTcpServer("127.0.0.1", 0)
+    server_task = asyncio.create_task(server.run(handler_factory), name="wyoming-test-server")
+    try:
+        async with asyncio.timeout(2):
+            while server._server is None:
+                await asyncio.sleep(0)
+        listener = server._server
+        assert isinstance(listener, asyncio.Server)
+        port = listener.sockets[0].getsockname()[1]
+
+        with caplog.at_level(logging.DEBUG):
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client_socket:
+                async with asyncio.timeout(2):
+                    while not server._handlers:
+                        await asyncio.sleep(0.01)
+                (run_task,) = server._handlers
+                await _settle()  # Waiting for an event
+                client_socket.sendall(unanswered)
+                # Closed with a reset instead of a FIN, before the server has read what was sent
+                client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            done, _ = await asyncio.wait([run_task], timeout=2)
+            assert done
+        assert run_task.exception() is None
+    finally:
+        loop.set_exception_handler(previous_handler)
+        server_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await server_task
+
+    assert not reported
+    assert "Client connection lost" in caplog.text
+    assert not [record for record in caplog.records if record.levelno > logging.DEBUG], caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_backend_connection_error_is_raised_even_when_the_client_is_gone_too(mock_info):
+    """Only the error the client connection was lost with ends the handler quietly, not another connection's."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(b'{"type":"describe"}\n')
+    writer = MagicMock(name="writer")
+    writer.wait_closed = AsyncMock()
+    handler = OpenAIEventHandler(reader, writer, info=mock_info, stt_client=None, tts_client=None)
+
+    async def handle_event(event):
+        reader.set_exception(ConnectionResetError("client reset"))
+        raise ConnectionResetError("backend reset")
+
+    handler.handle_event = handle_event
+
+    with pytest.raises(ConnectionResetError, match="backend reset"):
+        await handler.run()
+
+
+@pytest.mark.asyncio
 async def test_a_close_that_times_out_on_its_own_is_not_taken_for_a_client_that_stopped_reading(
     enhanced_handler, caplog
 ):
