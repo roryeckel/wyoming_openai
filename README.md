@@ -306,7 +306,7 @@ LocalAI is a drop-in replacement for OpenAI API that runs completely locally, su
 
 - **LocalAI Setup**:
   - The provided example compose uses LocalAI's GPU-accelerated image with NVIDIA CUDA 12 support, but you can adjust things as needed.
-  - The `init-localai` container installs the `whisper-base` model, multiple Piper TTS voices and the backends they run on, which takes several minutes on first run. If an install fails, so does the container: `docker compose -f docker-compose.localai.yml logs init-localai` says which. Models, backends, settings and data, which include the audio of spoken replies, are kept in named volumes.
+  - The `init-localai` container installs the `whisper-base` model, multiple Piper TTS voices and the backends they run on, which takes several minutes on first run. If an install fails, so does the container: `docker compose -f docker-compose.localai.yml logs init-localai` says which. Models, backends, settings and data, which include the audio of spoken replies, are kept in named volumes. The backends are built for the image they were installed with, so remove the `localai-backends` volume after changing to another kind of LocalAI image.
   - Provides OpenAI-compatible endpoints for seamless integration
   - No API keys required since everything runs locally
   - [Learn more about LocalAI](https://localai.io/)

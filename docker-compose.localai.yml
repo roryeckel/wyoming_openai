@@ -27,7 +27,8 @@ services:
     ports:
       - "8080:8080"
     # The four volumes of LocalAI's own compose file. /backends holds the backends that come with the models, about
-    # 2 GB. /data also keeps the audio of every reply LocalAI speaks, in /data/generated.
+    # 2 GB, built for this image: to move to another kind of image (CPU, AMD, ...), or to refresh them, remove the
+    # localai-backends volume. /data also keeps the audio of every reply LocalAI speaks, in /data/generated.
     volumes:
       - localai-models:/models
       - localai-config:/configuration
@@ -46,9 +47,9 @@ services:
       retries: 5
       start_period: 60s
 
-  # Installs the models, which bring their backends with them, following each install job to its end, so a failed
-  # install fails this container: `docker compose -f docker-compose.localai.yml logs init-localai` says which. It runs
-  # on every `up`.
+  # Installs the models, which bring their backends with them, following each install job to its end. A failed install
+  # doesn't stop the others, but fails this container: `docker compose -f docker-compose.localai.yml logs init-localai`
+  # says which. It runs on every `up`.
   init-localai:
     container_name: init-localai
     image: alpine:latest
@@ -65,28 +66,30 @@ services:
         # install <model>: start the install and follow its job to the end
         install() {
           echo "Installing $$1..."
-          id=$$(curl -sf "$$LOCALAI_URL/models/apply" -H "Content-Type: application/json" \
+          id=$$(curl -sf --max-time 60 "$$LOCALAI_URL/models/apply" -H "Content-Type: application/json" \
             -d "{\"id\": \"$$1\"}" | jq -r '.id // .uuid // empty')
-          [ -n "$$id" ] || { echo "LocalAI did not start installing $$1"; exit 1; }
+          [ -n "$$id" ] || { echo "$$1: LocalAI did not start installing it"; return 1; }
           processed=false
+          lost=0
           for attempt in $$(seq 720); do
-            job=$$(curl -sf "$$LOCALAI_URL/models/jobs/$$id")
+            # A LocalAI that restarted no longer knows the job
+            if job=$$(curl -sf --max-time 30 "$$LOCALAI_URL/models/jobs/$$id"); then lost=0; else lost=$$((lost + 1)); fi
+            [ "$$lost" -lt 12 ] || { echo "$$1: LocalAI lost its install job"; return 1; }
             processed=$$(echo "$$job" | jq -r '.processed')
             [ "$$processed" = true ] && break
             sleep 5
           done
           error=$$(echo "$$job" | jq -r '.error // empty')
-          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in an hour}"; exit 1; }
+          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in an hour}"; return 1; }
         }
-        for model in $$WHISPER_MODEL $$PIPER_VOICES; do install "$$model"; done
-        listed=$$(curl -sf "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
+        failed=""
+        for model in $$WHISPER_MODEL $$PIPER_VOICES; do install "$$model" || failed="$$failed $$model"; done
+        listed=$$(curl -sf --max-time 60 "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
         for model in $$WHISPER_MODEL $$PIPER_VOICES; do
-          echo "$$listed" | grep -qx "$$model" || { echo "LocalAI does not list $$model"; exit 1; }
+          case " $$failed " in *" $$model "*) continue ;; esac
+          echo "$$listed" | grep -qx "$$model" || { echo "$$model: LocalAI does not list it"; failed="$$failed $$model"; }
         done
-        backends=$$(curl -sf "$$LOCALAI_URL/backends" | jq -r '.[].Name')
-        for backend in whisper piper; do
-          echo "$$backends" | grep -qx "$$backend" || { echo "LocalAI has no $$backend backend"; exit 1; }
-        done
+        [ -z "$$failed" ] || { echo "Not installed:$$failed"; exit 1; }
         echo "LocalAI initialization complete"
     depends_on:
       localai:
