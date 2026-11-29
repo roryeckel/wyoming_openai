@@ -1400,7 +1400,7 @@ def test_configure_logging_rejects_an_unknown_level():
 # Credentials in the logs
 
 FAKE_API_KEY = "sk-fake-key-for-the-log-tests"
-# As long as a real one, so websockets shortens the frame it is in to about a dozen characters of each end
+# As long as a real one, so websockets shortens the frame it is in, leaving 13 characters of its start and 21 of its end
 FAKE_TOKEN_START, FAKE_TOKEN_END = "fakestart", "fakeend"
 FAKE_TOKEN = FAKE_TOKEN_START + "x" * 160 + FAKE_TOKEN_END
 
@@ -1459,7 +1459,7 @@ async def test_debug_log_leaves_out_the_api_key_of_a_realtime_connection(tmp_pat
 
 @pytest.mark.asyncio
 async def test_debug_log_leaves_out_a_websocket_frame_with_a_token(tmp_path):
-    """websockets logs the start and the end of each text frame at DEBUG, such as Home Assistant's auth message."""
+    """websockets logs the start and end of each text frame at DEBUG, such as Home Assistant's auth message."""
     received = []
 
     async def record_message(connection):
@@ -1509,7 +1509,7 @@ def test_configure_logging_keeps_every_library_out_of_debug(tmp_path, monkeypatc
     monkeypatch.setattr(main_module, "__name__", "__main__")
 
     with _configured_logging(level, tmp_path / "wyoming_openai.log"):
-        for name in (None, "websockets.client", "httpcore2.http11", "openai", "wyoming", "a_library_added_later"):
+        for name in (None, "websockets.client", "httpcore2.http11", "wyoming", "a_library_added_later"):
             assert logging.getLogger(name).getEffectiveLevel() == library_level
         for name in ("wyoming_openai", "wyoming_openai.handler", "__main__"):
             assert logging.getLogger(name).getEffectiveLevel() == getattr(logging, level)

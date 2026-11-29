@@ -113,7 +113,7 @@ DEFAULT = Proxy("default", "ha_live_proxy", 10400, 3, 3)
 LIMITED = Proxy("limited", "ha_live_proxy_limited", 10401, 1, 1)
 UNLIMITED = Proxy("unlimited", "ha_live_proxy_unlimited", 10402, 0, 0)
 # At limit 1 and logging at debug level, which shows when a sentence's request is admitted. Kept apart from LIMITED,
-# whose many requests would fill its log with request bodies at that level
+# whose many requests would fill its log at that level
 LIMITED_DEBUG = Proxy("limited-debug", "ha_live_proxy_limited_debug", 10405, 1, 1)
 OPENAI = Proxy("openai", "ha_live_proxy_openai", 10403, 3, 3, lane="openai")
 OPENAI_LIMITED = Proxy("openai-limited", "ha_live_proxy_openai_limited", 10404, 1, 1, lane="openai")
@@ -839,9 +839,8 @@ async def test_stuck_client_frees_the_tts_slot(live: Live, proxy: Proxy) -> None
     A client that stops reading while it holds the only TTS slot fails within the client write limit, and a
     satellite waiting for the slot is answered after it. With that client still connected, the proxy still stops
     promptly and cleanly. On LIMITED_DEBUG the proxy's log also shows the satellite's request admitted only after the
-    release. The OpenAI proxy must not log at debug level with its key, and no other line names the request, so
-    there the case checks the write limit and the stop with Realtime TTS; the limit's queueing does not depend on the
-    TTS backend.
+    release. The OpenAI proxy logs at INFO, where no line names the request, so there the case checks the write limit
+    and the stop with Realtime TTS; the limit's queueing does not depend on the TTS backend.
     """
 
     text = "The kitchen lights are on, and the garage door is closed."

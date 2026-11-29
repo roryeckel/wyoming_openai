@@ -72,7 +72,8 @@ def configure_logging(
     """
     Configure logging based on a string level, optionally also logging to a size-rotated file. Only this package logs
     below INFO: the libraries it uses log credentials there. websockets logs the headers of a Realtime connection's
-    request, with the API key, and the ends of each text frame; httpcore2 logs an error that quotes a malformed key.
+    request, with the API key, and the start and end of each text frame, or all of a short one; httpcore2 logs an error
+    that quotes a malformed key.
     """
     numeric_level = getattr(logging, level.upper(), None)
     if not isinstance(numeric_level, int):
