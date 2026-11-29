@@ -369,6 +369,21 @@ class OpenAIEventHandler(AsyncEventHandler):
         # Cleanup a drain has cancelled, kept here because a task can clear its own cancellation count
         self._cancelled_cleanup: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
 
+    async def run(self) -> None:
+        """
+        Receive events until the connection ends. A client that resets it, as Home Assistant does when it closes a
+        connection with events still unread, has disconnected like any other, so it is not raised as a failure.
+        """
+        try:
+            await super().run()
+        except ConnectionError as err:
+            # asyncio keeps the error it lost the client connection with on the reader, and raises that object from
+            # the read, from a write (see write_event) and from wait_closed(), whose frames it then also carries. Any
+            # other error is not the client's, as that of a backend connection, even if the client is gone too
+            if err is not self.reader.exception():
+                raise
+            _LOGGER.debug("Client connection lost: %s", err)
+
     async def handle_event(self, event: Event) -> bool:
         """
         Handle incoming events
@@ -2762,4 +2777,17 @@ class OpenAIEventHandler(AsyncEventHandler):
         else:
             _LOGGER.debug("Outgoing event type %s", event.type)
 
-        await super().write_event(event)
+        # Before the write too: on Python 3.12, writelines() on a connection already lost raises a TypeError instead
+        self._raise_if_client_connection_lost()
+        try:
+            await super().write_event(event)
+        except ConnectionError:
+            # A write that is the first to notice raises a new "Connection lost", which does not give the cause
+            self._raise_if_client_connection_lost()
+            raise
+
+    def _raise_if_client_connection_lost(self) -> None:
+        """Raise the error the client connection was lost with, if it was reset, which run() ends quietly for."""
+        lost = self.reader.exception()
+        if isinstance(lost, ConnectionError):
+            raise lost from None
