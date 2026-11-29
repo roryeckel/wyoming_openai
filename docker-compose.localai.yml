@@ -70,7 +70,7 @@ services:
         echo "Installing $$WHISPER_MODEL..."
         curl -sf "$$LOCALAI_URL/models/apply" \
           -H "Content-Type: application/json" \
-          -d "{\"id\": \"localai@$$WHISPER_MODEL\"}"
+          -d "{\"id\": \"$$WHISPER_MODEL\"}"
         
         # Install piper voices
         echo "Installing piper voices: $$PIPER_VOICES"
@@ -78,7 +78,7 @@ services:
           echo "Installing $$voice..."
           curl -sf "$$LOCALAI_URL/models/apply" \
             -H "Content-Type: application/json" \
-            -d "{\"id\": \"localai@$$voice\"}"
+            -d "{\"id\": \"$$voice\"}"
           sleep 2
         done
         

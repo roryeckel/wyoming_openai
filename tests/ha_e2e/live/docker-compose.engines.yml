@@ -83,7 +83,7 @@ services:
           echo "installed $$2"
         }
         for backend in $$BACKENDS; do install backends "$$backend"; done
-        for model in $$MODELS; do install models "localai@$$model"; done
+        for model in $$MODELS; do install models "$$model"; done
         sed -i 's/^backend: piper$$/backend: cpu-piper/' /models/voice-en-us-*.yaml
         for model in $$MODELS; do
           case "$$model" in voice-*) ;; *) continue ;; esac
