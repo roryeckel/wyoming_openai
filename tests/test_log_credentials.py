@@ -348,8 +348,9 @@ def test_without_credentials_finds_a_key_in_another_and_as_repr_and_json_show_it
 
 def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
     log_path = tmp_path / "wyoming_openai.log"
-    with _configured_logging("DEBUG", log_path, secrets=[FAKE_API_KEY, "none", "", None]):
-        logging.getLogger("a_library_added_later").debug("sending %r, none of it short", {"x": FAKE_API_KEY})
+    configured = "a-made-up-configured-value"
+    with _configured_logging("DEBUG", log_path, secrets=[configured, "none", "", None]):
+        logging.getLogger("a_library_added_later").debug("sending %r, none of it short", {"x": configured})
         log = _log_text(log_path)
 
     assert "DEBUG:a_library_added_later:sending {'x': '...'}, none of it short\n" in log
