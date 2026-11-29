@@ -410,8 +410,8 @@ def validate_api_key(option: str, key: str | None) -> None:
 
 # The parts of a URL up to its query or fragment, and of its host part, as the HTTP client splits them. urlsplit() is
 # stricter: it rejects a user name or password with a square bracket, for example.
-_URL_PARTS = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
-_HOST_AND_PORT = re.compile(r"(?P<host>\[.*\]|[^:]*):?(?P<port>.*)")
+_URL_PARTS = re.compile(r"(?P<scheme>(?:[a-zA-Z][a-zA-Z0-9+.-]*)?:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
+_HOST_AND_PORT = re.compile(r"(?P<host>\[.*\]|[^:\"]*):?(?P<port>.*)")
 
 
 def validate_base_url(option: str, url: str | None) -> None:
@@ -449,7 +449,8 @@ def public_url(url: str) -> str:
 
 
 # What comes before the last @ of a URL's host part, and a URL up to the next whitespace. The HTTP client
-# percent-encodes the characters "<> in a URL, so one of them ends it.
+# percent-encodes the characters "<> in a URL, except for a quote in the host, which validate_base_url() refuses, so
+# one of them ends it.
 _USERINFO_IN_TEXT = re.compile(r"(?<=://)[^\s/?#\"<>]*@")
 _URL_IN_TEXT = re.compile(r"(?:https?|wss?)://[^\s\"<>]*", re.IGNORECASE)
 _QUERY_OR_FRAGMENT = re.compile(r"([?#]).*")

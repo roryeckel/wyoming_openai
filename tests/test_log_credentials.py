@@ -21,6 +21,12 @@ from wyoming_openai.utilities import public_url, validate_base_url, without_url_
 SECRET = "fakesecret"
 
 
+@pytest.fixture(autouse=True)
+def default_configuration(monkeypatch):
+    for name in [name for name in os.environ if name.startswith(WYOMING_CONFIG_ENV_PREFIXES)]:
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def failing_backend():
     """An HTTP server that answers every request with a 404. Yields its port and the headers of each request."""
@@ -47,8 +53,7 @@ def failing_backend():
 
 def _run_server(log_path, *cli_args):
     """Run the server as a user does, until it exits by itself. Returns its exit code and all it logged or printed."""
-    env = {name: value for name, value in os.environ.items() if not name.startswith(WYOMING_CONFIG_ENV_PREFIXES)}
-    env["no_proxy"] = "127.0.0.1"
+    env = os.environ | {"no_proxy": "127.0.0.1"}
     process = subprocess.run(
         [sys.executable, "-m", "wyoming_openai", "--uri", "tcp://127.0.0.1:0", "--log-file", str(log_path), *cli_args],
         env=env,
@@ -117,8 +122,6 @@ async def test_main_leaves_url_credentials_out_of_the_info_event(monkeypatch, ca
     monkeypatch.setattr(main_module.CustomAsyncOpenAI, "create_backend_factory", lambda backend: fake_factory)
     monkeypatch.setattr(main_module.AsyncServer, "from_uri", lambda uri: FakeServer())
     monkeypatch.setattr(main_module, "OpenAIEventHandler", lambda *args, **kwargs: infos.append(kwargs["info"]))
-    for name in [name for name in os.environ if name.startswith(WYOMING_CONFIG_ENV_PREFIXES)]:
-        monkeypatch.delenv(name)
     url = f"http://user:a {SECRET}@127.0.0.1:1/v1?api-key={SECRET}#{SECRET}"
     monkeypatch.setattr(
         sys,
@@ -179,6 +182,7 @@ def test_without_url_credentials_takes_linear_time(piece):
         ("https://host/v1?api-key=x", "https://host/v1"),
         ("http://user:12#pw@host/v1", "http://user:12"),
         ("//user:pw@host/v1", "//host/v1"),
+        ("://user:pw@host/v1", "://host/v1"),
         ("", ""),
     ],
 )
@@ -195,8 +199,8 @@ async def test_listed_voices_have_a_public_url():
 
 
 async def _refusal(monkeypatch, capsys, *cli_args):
-    """All that main() prints when it refuses its arguments."""
-    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    """All that main() prints when it refuses its arguments, as it does before it configures logging."""
+    monkeypatch.setattr(main_module, "configure_logging", Mock(side_effect=RuntimeError("past the checks")))
     monkeypatch.setattr(sys, "argv", ["wyoming_openai", *cli_args])
     with pytest.raises(SystemExit) as exc_info:
         await main_module.main()
@@ -230,6 +234,8 @@ async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypa
         f"http:/user:{SECRET}@127.0.0.1:1/v1",
         f" http://user:{SECRET}@127.0.0.1:1/v1",
         f"http://user:{SECRET}@/v1",
+        # The log's redaction would take the URL to end at the quote
+        f'http://host"/v1?api-key={SECRET}',
     ],
 )
 async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monkeypatch, capsys, service, url):
@@ -246,6 +252,8 @@ async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monke
         "http://user:pw@host:80/v1?a=b",
         "http://user:p[w@host/v1",
         "http://user:p@w＃@host/v1",
+        "http://user:p@a:b@host/v1",
+        "://host/v1",
         "http://[::1]:8000/v1",
         "http://host:/v1",
         "//host/v1",
@@ -263,8 +271,6 @@ def test_validate_base_url_accepts_what_the_client_does(url):
 @pytest.mark.asyncio
 async def test_main_ignores_the_key_and_url_of_a_service_that_is_not_requested(monkeypatch):
     monkeypatch.setattr(main_module, "configure_logging", Mock(side_effect=RuntimeError("past the checks")))
-    for name in [name for name in os.environ if name.startswith(WYOMING_CONFIG_ENV_PREFIXES)]:
-        monkeypatch.delenv(name)
     monkeypatch.setenv("STT_OPENAI_URL", "http://your-host:port/v1")
     monkeypatch.setenv("STT_OPENAI_KEY", "two\nlines")
     monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--tts-models", "m"])
@@ -321,16 +327,13 @@ def test_configure_logging_formats_every_handler_without_url_credentials(tmp_pat
             handler.close()
 
 
-@pytest.mark.parametrize("failing", [logging.StreamHandler, RotatingFileHandler])
-def test_a_handler_that_cannot_log_leaves_url_credentials_out_of_its_error(tmp_path, monkeypatch, capsys, failing):
-    """Logging prints the message's arguments, and with them every exception that was being handled."""
+def _fail_to_log(tmp_path, monkeypatch, handler_type, record):
+    """Have a handler that configure_logging sets up fail on a record, while an error that quotes a URL is handled."""
     configured = {}
     monkeypatch.setattr(main_module.logging, "basicConfig", lambda **kwargs: configured.update(kwargs))
     main_module.configure_logging("INFO", str(tmp_path / "wyoming_openai.log"))
-    handler = next(handler for handler in configured["handlers"] if type(handler) is failing)
+    handler = next(handler for handler in configured["handlers"] if type(handler) is handler_type)
     monkeypatch.setattr(handler, "format", Mock(side_effect=OSError("the disk is full")))
-    record = logging.LogRecord("httpx2", logging.INFO, "", 0, "GET %s", (f"http://host/?api-key={SECRET}",), None)
-
     try:
         raise ValueError(f"failed for url 'http://user:{SECRET}@host/'")
     except ValueError:
@@ -339,9 +342,32 @@ def test_a_handler_that_cannot_log_leaves_url_credentials_out_of_its_error(tmp_p
         for handler in configured["handlers"]:
             handler.close()
 
+
+@pytest.mark.parametrize("handler_type", [logging.StreamHandler, RotatingFileHandler])
+def test_a_handler_that_cannot_log_leaves_credentials_out_of_its_error(tmp_path, monkeypatch, capsys, handler_type):
+    """Logging prints the message and its arguments, and with them every exception that was being handled."""
+    error = UnicodeEncodeError("ascii", f"Bearer {SECRET}\u200b", 17, 18, "ordinal not in range(128)")
+    record = logging.LogRecord("handler", logging.ERROR, "", 0, "Error: %s", (error,), None)
+
+    _fail_to_log(tmp_path, monkeypatch, handler_type, record)
+
     printed = capsys.readouterr().err
     assert "--- Logging error ---" in printed
     assert "the disk is full" in printed
-    assert "http://host/?..." in printed
     assert "http://...@host/" in printed
+    assert "Message: 'Error: %s'" in printed
     assert SECRET not in printed
+    assert record.args == (error,)  # Another handler may still log it
+
+
+class _BrokenStream:
+    def write(self, text):
+        raise OSError("broken pipe")
+
+
+@pytest.mark.parametrize("stderr", [None, _BrokenStream()])
+def test_a_handler_that_cannot_log_does_not_raise_without_stderr(tmp_path, monkeypatch, stderr):
+    monkeypatch.setattr(sys, "stderr", stderr)
+    record = logging.LogRecord("handler", logging.ERROR, "", 0, "Error", (), None)
+
+    _fail_to_log(tmp_path, monkeypatch, RotatingFileHandler, record)

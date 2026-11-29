@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import contextlib
+import copy
 import io
 import logging
 import os
@@ -87,7 +88,10 @@ def _without_credentials[HandlerT: logging.Handler](handler: HandlerT) -> Handle
     """Keep the credentials of a URL out of what a handler logs, and of what it prints when it cannot log."""
 
     def handle_error(record: logging.LogRecord) -> None:
-        # Logging prints the message's arguments and every exception that was being handled
+        # Logging prints every exception that was being handled, and the arguments of the message by their repr(), which
+        # quotes the key for the error of one that is not ASCII
+        record = copy.copy(record)
+        record.args = ()
         printed = io.StringIO()
         with contextlib.redirect_stderr(printed):
             logging.Handler.handleError(handler, record)
