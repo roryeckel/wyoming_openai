@@ -6,6 +6,7 @@ import io
 import logging
 import os
 import sys
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from functools import partial
 from logging.handlers import RotatingFileHandler
@@ -50,7 +51,7 @@ from .utilities import (
     validate_realtime_tts_extra_body,
     validate_stt_extra_body,
     validate_tts_extra_body,
-    without_url_credentials,
+    without_credentials,
 )
 
 
@@ -73,19 +74,20 @@ def _prune_stale_log_backups(log_file, backup_count):
 
 class _CredentialFreeFormatter(logging.Formatter):
     """
-    The default log format, without the credentials of a URL in a message or a traceback: at INFO httpx2 logs the URL
-    of each request, and a failed one's error quotes it.
+    The default log format, without credentials in a message or a traceback. At INFO httpx2 logs the URL of each
+    request, and a failed one's error quotes it. At DEBUG websockets logs the headers of a request, with the API key.
     """
 
-    def __init__(self):
+    def __init__(self, secrets: Iterable[str | None]):
         super().__init__(logging.BASIC_FORMAT)
+        self._secrets = tuple(secrets)
 
     def format(self, record):
-        return without_url_credentials(super().format(record))
+        return without_credentials(super().format(record), self._secrets)
 
 
-def _without_credentials[HandlerT: logging.Handler](handler: HandlerT) -> HandlerT:
-    """Keep the credentials of a URL out of what a handler logs, and of what it prints when it cannot log."""
+def _censored[HandlerT: logging.Handler](handler: HandlerT, secrets: Iterable[str | None]) -> HandlerT:
+    """Keep credentials out of what a handler logs, and of what it prints when it cannot log."""
 
     def handle_error(record: logging.LogRecord) -> None:
         # Logging prints every exception that was being handled, and the arguments of the message by their repr(), which
@@ -97,10 +99,10 @@ def _without_credentials[HandlerT: logging.Handler](handler: HandlerT) -> Handle
             logging.Handler.handleError(handler, record)
         if sys.stderr:
             with contextlib.suppress(OSError):
-                sys.stderr.write(without_url_credentials(printed.getvalue()))
+                sys.stderr.write(without_credentials(printed.getvalue(), secrets))
 
     handler.handleError = handle_error
-    handler.setFormatter(_CredentialFreeFormatter())
+    handler.setFormatter(_CredentialFreeFormatter(secrets))
     return handler
 
 
@@ -109,13 +111,18 @@ def configure_logging(
     log_file=None,
     max_bytes=DEFAULT_LOG_MAX_BYTES,
     backup_count=DEFAULT_LOG_BACKUP_COUNT,
+    secrets=(),
 ):
-    """Configure logging based on a string level, optionally also logging to a size-rotated file."""
+    """
+    Configure logging based on a string level, optionally also logging to a size-rotated file. The secrets, and what
+    looks like a credential, are censored at every level, so libraries can log at DEBUG as well.
+    """
     numeric_level = getattr(logging, level.upper(), None)
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
 
-    handlers: list[logging.Handler] = [_without_credentials(logging.StreamHandler())]
+    secrets = tuple(secrets)
+    handlers: list[logging.Handler] = [_censored(logging.StreamHandler(), secrets)]
     if log_file:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
         # RotatingFileHandler only manages the backups within its own count, so lower a leftover larger count here
@@ -127,7 +134,7 @@ def configure_logging(
             backupCount=backup_count,
             encoding="utf-8",
         )
-        handlers.append(_without_credentials(file_handler))
+        handlers.append(_censored(file_handler, secrets))
 
     logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
 
@@ -405,6 +412,7 @@ async def main():
         args.log_file,
         max_bytes=args.log_max_bytes,
         backup_count=args.log_backup_count,
+        secrets=[args.stt_openai_key, args.tts_openai_key],
     )
     _logger = logging.getLogger(__name__)
 

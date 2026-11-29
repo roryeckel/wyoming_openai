@@ -5,7 +5,7 @@ import logging
 import math
 import re
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import Enum
 from io import BytesIO
 from typing import TypeGuard
@@ -463,6 +463,47 @@ def without_url_credentials(text: str) -> str:
     """
     text = _USERINFO_IN_TEXT.sub("...@", text)
     return _URL_IN_TEXT.sub(lambda url: _QUERY_OR_FRAGMENT.sub(r"\1...", url[0], count=1), text)
+
+
+# What the name of a header or a JSON field that holds a credential has in it
+_CREDENTIAL_NAMES = ("authorization", "cookie", "api-key", "api_key", "apikey", "token", "secret", "password")
+
+# How libraries log such a value at DEBUG: websockets logs a header and the path of a request as lines of their own, and
+# a JSON message with its middle left out; httpcore2 logs response headers as a list of tuples of bytes, and a proxy's
+# user name and password as one. The last is h11's error for a header that cannot be sent.
+_HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: ).*")
+_HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?)""")
+_JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")(?:[^"\\\n]|\\.)*+''')
+_REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
+_PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
+_ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
+
+# A shorter key is a placeholder, such as "none", that could be part of any text
+_MIN_SECRET_LENGTH = 16
+
+
+def _censor_named_value(match: re.Match[str]) -> str:
+    if any(name in match[2].lower() for name in _CREDENTIAL_NAMES):
+        return f"{match[1]}{match[2]}{match[3]}..."
+    return match[0]
+
+
+def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
+    """
+    A text to log with "..." for each secret in it, and for what has the form of a credential in a library's messages.
+    A library that logs a credential in another form needs a rule of its own here. Like without_url_credentials(), it
+    takes linear time.
+    """
+    for secret in secrets:
+        if secret and len(secret) >= _MIN_SECRET_LENGTH:
+            text = text.replace(secret, "...")
+    text = without_url_credentials(text)
+    for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
+        text = pattern.sub(_censor_named_value, text)
+    text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
+    for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
+        text = pattern.sub(r"\1...", text)
+    return text
 
 
 def create_json_object_parser(option_name: str) -> Callable[[str], dict[str, object]]:

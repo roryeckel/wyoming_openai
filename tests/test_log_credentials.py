@@ -1,6 +1,9 @@
 """Tests that a credential in the configuration does not reach the log, what the server prints, or Wyoming clients."""
 
+import asyncio
+import contextlib
 import http.server
+import json
 import logging
 import os
 import re
@@ -11,12 +14,15 @@ import time
 from logging.handlers import RotatingFileHandler
 from unittest.mock import Mock
 
+import openai
 import pytest
 from conftest import WYOMING_CONFIG_ENV_PREFIXES
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
 
 import wyoming_openai.__main__ as main_module
 from wyoming_openai.compatibility import CustomAsyncOpenAI
-from wyoming_openai.utilities import public_url, validate_base_url, without_url_credentials
+from wyoming_openai.utilities import public_url, validate_base_url, without_credentials, without_url_credentials
 
 SECRET = "fakesecret"
 
@@ -164,11 +170,16 @@ def test_without_url_credentials(text, expected):
     assert without_url_credentials(text) == expected
 
 
-@pytest.mark.parametrize("piece", ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#"])
-def test_without_url_credentials_takes_linear_time(piece):
+@pytest.mark.parametrize(
+    "piece",
+    ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#"]
+    + ["> GET /", "> token", "> token: x", "(b'token", "(b'token', b'", "(b'token', b\\", '"token', '"token": "']
+    + ['"a":', "auth=(b", "Illegal header value b", "token"],
+)
+def test_without_credentials_takes_linear_time(piece):
     """A client decides on part of what is logged, so a message it makes long must not block the server."""
     started = time.perf_counter()
-    without_url_credentials(piece * (300_000 // len(piece)))
+    without_credentials(piece * (300_000 // len(piece)))
 
     assert time.perf_counter() - started < 2  # Less than 0.1 seconds, but more than 30 when it is quadratic
 
@@ -196,6 +207,168 @@ async def test_listed_voices_have_a_public_url():
         voices = await client.list_supported_voices(["tts-1"], [], ["en"])
 
     assert {voice.attribution.url for voice in voices} == {"http://host/v1/"}
+
+
+FAKE_API_KEY = "sk-fake-key-for-the-log-tests"
+# As long as a real one, so websockets shortens the frame it is in, leaving 13 characters of its start and 21 of its end
+FAKE_TOKEN_START, FAKE_TOKEN_END = "fakestart", "fakeend"
+FAKE_TOKEN = FAKE_TOKEN_START + "x" * 160 + FAKE_TOKEN_END
+
+
+@contextlib.contextmanager
+def _configured_logging(level, log_path, secrets=()):
+    """Run configure_logging for real, then put back the root logger's handlers and level, which are pytest's."""
+    root = logging.getLogger()
+    handlers, root_level = root.handlers, root.level
+    root.handlers = []  # configure_logging closes the handlers it replaces
+    try:
+        main_module.configure_logging(level, str(log_path), secrets=secrets)
+        yield
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers = handlers
+        root.setLevel(root_level)
+
+
+def _listening_port(server):
+    """The port a server bound to port 0 got."""
+    return next(iter(server.sockets)).getsockname()[1]
+
+
+def _log_text(log_path):
+    """The log written so far, after checking that it has this server's own DEBUG messages."""
+    logging.getLogger("wyoming_openai.handler").debug("a DEBUG message of this server")
+    text = log_path.read_text(encoding="utf-8")
+    assert "a DEBUG message of this server" in text
+    return text
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_the_api_key_of_a_realtime_connection(tmp_path, monkeypatch):
+    """websockets logs the headers of the request that opens a connection at DEBUG."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    received = []
+
+    async def record_authorization(connection):
+        received.append(connection.request.headers["Authorization"])
+        await connection.wait_closed()
+
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(record_authorization, "127.0.0.1", 0) as server:
+            port = _listening_port(server)
+            async with CustomAsyncOpenAI(api_key=FAKE_API_KEY, base_url=f"http://127.0.0.1:{port}/v1") as client:
+                async with client.realtime.connect(model="gpt-realtime"):
+                    pass
+        log = _log_text(log_path)
+
+    assert received == [f"Bearer {FAKE_API_KEY}"]
+    assert "DEBUG:websockets.client:> Authorization: ...\n" in log
+    assert [line for line in log.splitlines() if FAKE_API_KEY in line] == []
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_a_websocket_frame_with_a_token(tmp_path):
+    """websockets logs the start and end of each text frame at DEBUG, such as Home Assistant's auth message."""
+    received = []
+
+    async def record_message(connection):
+        received.append(json.loads(await connection.recv()))
+
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(record_message, "127.0.0.1", 0) as server:
+            port = _listening_port(server)
+            async with connect(f"ws://127.0.0.1:{port}", proxy=None) as connection:
+                await connection.send(json.dumps({"type": "auth", "access_token": FAKE_TOKEN}))
+                await connection.wait_closed()
+        log = _log_text(log_path)
+
+    assert received == [{"type": "auth", "access_token": FAKE_TOKEN}]
+    assert """DEBUG:websockets.client:> TEXT '{"type": "auth", "access_token": "..."}' [""" in log
+    assert [line for line in log.splitlines() if FAKE_TOKEN_START in line or FAKE_TOKEN_END in line] == []
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_an_api_key_that_is_not_a_valid_header(tmp_path, monkeypatch):
+    """The HTTP transport logs an error that quotes the header at DEBUG, as for a key with a newline at its end."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
+        async with server:
+            port = _listening_port(server)
+            client = CustomAsyncOpenAI(
+                api_key=f"{FAKE_API_KEY}\n", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0
+            )
+            async with client:
+                with pytest.raises(openai.APIConnectionError) as exc_info:
+                    await client.models.list()
+        log = _log_text(log_path)
+
+    # The transport's error quotes the key, so it would be in the log if the transport logged it
+    assert FAKE_API_KEY in str(exc_info.value.__cause__)
+    assert "DEBUG:httpcore2.http11:send_request_headers.failed" in log
+    assert [line for line in log.splitlines() if FAKE_API_KEY in line] == []
+
+
+@pytest.mark.asyncio
+async def test_debug_log_leaves_out_the_credentials_of_a_realtime_url(tmp_path, monkeypatch):
+    """websockets logs the path of the request that opens a connection, and a password as a second header."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    paths = []
+
+    async def record_path(connection):
+        paths.append(connection.request.path)
+        await connection.wait_closed()
+
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(record_path, "127.0.0.1", 0) as server:
+            url = f"http://user:{SECRET}@127.0.0.1:{_listening_port(server)}/v1?api-key={SECRET}"
+            async with CustomAsyncOpenAI(api_key=FAKE_API_KEY, base_url=url) as client:
+                async with client.realtime.connect(model="gpt-realtime"):
+                    pass
+        log = _log_text(log_path)
+
+    assert paths == [f"/v1/realtime?api-key={SECRET}&model=gpt-realtime"]
+    assert "DEBUG:websockets.client:> GET /v1/realtime?... HTTP/1.1\n" in log
+    assert log.count("DEBUG:websockets.client:> Authorization: ...\n") == 2
+    for leaked in (SECRET, "dXNlcjpmYWtlc2VjcmV0", FAKE_API_KEY):
+        assert leaked not in log
+
+
+def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path, secrets=[FAKE_API_KEY, "none", "", None]):
+        logging.getLogger("a_library_added_later").debug("sending %r, none of it short", {"x": FAKE_API_KEY})
+        log = _log_text(log_path)
+
+    assert "DEBUG:a_library_added_later:sending {'x': '...'}, none of it short\n" in log
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("DEBUG:websockets.client:> authorization: Bearer two words", "DEBUG:websockets.client:> authorization: ..."),
+        ("< Set-Cookie: a=b; path=/\n< Date: today", "< Set-Cookie: ...\n< Date: today"),
+        ("> X-Goog-Api-Key: x", "> X-Goog-Api-Key: ..."),
+        ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
+        ("> GET /v1/realtime?model=m HTTP/1.1", "> GET /v1/realtime?... HTTP/1.1"),
+        ("[(b'Set-Cookie', b'a=\\'\"b'), (b'date', b'today')]", "[(b'Set-Cookie', ...), (b'date', b'today')]"),
+        ("""[(b'cookie', b"a='b"), (b'x', b'y')]""", "[(b'cookie', ...), (b'x', b'y')]"),
+        ("setup.started host='h' auth=(b'user', b'pw')", "setup.started host='h' auth=..."),
+        ("LocalProtocolError: Illegal header value b'Bearer x y'", "LocalProtocolError: Illegal header value ..."),
+        ("""{"access_token":"a\\"b","id":1}""", """{"access_token":"...","id":1}"""),
+        ("""TEXT '{"client_secret": "start...""", """TEXT '{"client_secret": "..."""),
+        ("""{"total_tokens": 12, "type": "auth"}""", """{"total_tokens": 12, "type": "auth"}"""),
+        ("the token: is here, author says", "the token: is here, author says"),
+    ],
+)
+def test_without_credentials(text, expected):
+    assert without_credentials(text) == expected
+
 
 
 async def _refusal(monkeypatch, capsys, *cli_args):
@@ -298,7 +471,8 @@ async def test_main_passes_keys_without_the_whitespace_around_them(monkeypatch):
             raise SystemExit
         return Mock()
 
-    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    secrets = []
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: secrets.extend(kwargs["secrets"]))
     monkeypatch.setattr(main_module.CustomAsyncOpenAI, "create_backend_factory", lambda backend: stop_at_the_client)
     monkeypatch.setenv("STT_OPENAI_KEY", f"{SECRET}\n")
     monkeypatch.setattr(
@@ -311,7 +485,7 @@ async def test_main_passes_keys_without_the_whitespace_around_them(monkeypatch):
     with pytest.raises(SystemExit):
         await main_module.main()
 
-    assert keys == [SECRET, f"{SECRET}2"]
+    assert keys == secrets == [SECRET, f"{SECRET}2"]
 
 
 def test_configure_logging_formats_every_handler_without_url_credentials(tmp_path, monkeypatch):
