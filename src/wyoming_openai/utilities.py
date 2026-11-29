@@ -411,7 +411,7 @@ def validate_api_key(option: str, key: str | None) -> None:
 # The parts of a URL up to its query or fragment, and of its host part, as the HTTP client splits them. urlsplit() is
 # stricter: it rejects a user name or password with a square bracket, for example.
 _URL_PARTS = re.compile(r"(?P<scheme>(?:[a-zA-Z][a-zA-Z0-9+.-]*)?:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
-_HOST_AND_PORT = re.compile(r"(?P<host>\[.*\]|[^:\"]*):?(?P<port>.*)")
+_HOST_AND_PORT = re.compile(r"(?P<host>\[[^\"]*\]|[^:\"]*):?(?P<port>.*)")
 
 
 def validate_base_url(option: str, url: str | None) -> None:
