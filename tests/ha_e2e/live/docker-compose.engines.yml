@@ -65,20 +65,20 @@ services:
             -d "{\"id\": \"$$1\"}" | jq -r '.id // .uuid // empty')
           [ -n "$$id" ] || { echo "LocalAI did not start installing $$1"; exit 1; }
           processed=false
-          for attempt in $$(seq 180); do
+          for attempt in $$(seq 360); do
             job=$$(curl -sf --max-time 30 "$$LOCALAI_URL/models/jobs/$$id")
             processed=$$(echo "$$job" | jq -r '.processed')
             [ "$$processed" = true ] && break
             sleep 5
           done
           error=$$(echo "$$job" | jq -r 'if .cancelled then "cancelled" else .error // empty end')
-          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in 15 minutes}"; exit 1; }
+          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in 30 minutes}"; exit 1; }
           echo "installed $$1"
         }
         for model in $$MODELS; do install "$$model"; done
         listed=$$(curl -sf "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
         for model in $$MODELS; do
-          echo "$$listed" | grep -qx "$$model" || { echo "LocalAI does not list $$model"; exit 1; }
+          echo "$$listed" | grep -qix "$${model##*@}" || { echo "LocalAI does not list $$model"; exit 1; }
         done
         echo "LocalAI lists every model; restart it to register their backends"
 

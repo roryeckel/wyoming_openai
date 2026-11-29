@@ -49,7 +49,7 @@ services:
 
   # Installs the models, which bring their backends with them, following each install job to its end. A failed install
   # doesn't stop the others, but fails this container: `docker compose -f docker-compose.localai.yml logs init-localai`
-  # says which. It runs on every `up`.
+  # says which. It runs on every `up`, which also sets the models' settings back to the gallery's.
   init-localai:
     container_name: init-localai
     image: alpine:latest
@@ -87,7 +87,7 @@ services:
         listed=$$(curl -sf --max-time 60 "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
         for model in $$WHISPER_MODEL $$PIPER_VOICES; do
           case " $$failed " in *" $$model "*) continue ;; esac
-          echo "$$listed" | grep -qx "$$model" || { echo "$$model: LocalAI does not list it"; failed="$$failed $$model"; }
+          echo "$$listed" | grep -qix "$${model##*@}" || { echo "$$model: LocalAI does not list it"; failed="$$failed $$model"; }
         done
         [ -z "$$failed" ] || { echo "Not installed:$$failed"; exit 1; }
         echo "LocalAI initialization complete"
