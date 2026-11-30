@@ -1,7 +1,5 @@
 import argparse
-import itertools
 import math
-import re
 from enum import Enum
 from io import BytesIO
 
@@ -661,11 +659,12 @@ def test_build_prompt_skips_names_added_before():
 
 
 def test_build_prompt_leaves_out_a_group_that_does_not_fit_and_goes_on():
-    # With 2 for the separator after each name: Kitchen costs 6, Ecobee and Thermostat 12 together, and Lamp 4
+    # In tenths, with 20 for the separator after each name: Kitchen costs 41, Ecobee and Thermostat 34 and 62, and
+    # Lamp 27
     groups = [("Kitchen",), ("Ecobee", "Thermostat"), ("Lamp",), ("Ecobee",)]
     # The group after Kitchen does not fit whole, but the shorter ones after it do, even a name of the group left out
-    assert build_prompt(None, groups, 15) == "Kitchen, Lamp, Ecobee."
-    assert build_prompt(None, groups, 18) == "Kitchen, Ecobee, Thermostat."
+    assert build_prompt(None, groups, 11) == "Kitchen, Lamp, Ecobee."
+    assert build_prompt(None, groups, 14) == "Kitchen, Ecobee, Thermostat."
 
 
 def test_build_prompt_and_keywords_take_every_name_with_no_limit():
@@ -679,14 +678,14 @@ def test_build_prompt_and_keywords_take_every_name_with_no_limit():
 @pytest.mark.parametrize(
     ("prefix", "max_tokens", "has_room"),
     [
-        # The smallest name takes 3: one token, and two for the separator after it
+        # The smallest name takes 2.5: one character of the cheapest script, and two for the separator after it
         (None, 3, True),
         (None, 2, False),
-        # "Smart home commands." takes 10
-        ("Smart home commands.", 13, True),
-        ("Smart home commands.", 12, False),
+        # "Smart home commands." takes 6.2
+        ("Smart home commands.", 9, True),
+        ("Smart home commands.", 8, False),
         # The "." a prefix is ended with counts too
-        ("Smart home commands", 12, False),
+        ("Smart home commands", 8, False),
         ("A long prompt", 0, True),
     ],
 )
@@ -698,24 +697,34 @@ def test_prompt_has_room_for_names(prefix, max_tokens, has_room):
 
 @pytest.mark.parametrize("prefix", ["A long prompt that does not leave room for any name ", None])
 def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix):
-    assert build_prompt(prefix, [("Kitchen",)], 5) == prefix
+    assert build_prompt(prefix, [("Kitchen",)], 4) == prefix
     assert build_prompt(prefix, [], 200) == prefix
 
 
 @pytest.mark.parametrize(
     ("text", "tokens"),
     [
-        # A token per 2 ASCII letters or digits, and one per ASCII punctuation mark
-        ("Kitchen, Ecobee.", 9),
-        ("RT-AX82U-0F90", 9),
-        ("Smart home commands.", 10),
-        # Every other character counts its UTF-8 bytes, with the whitespace before it
-        ("Küche", 5),
-        ("Кухня", 10),
-        ("厨房, 客厅.", 15),
-        ("Mustang RC (❄|☀)", 15),
+        # A word of Latin letters counts by its length, and an accented letter and a digit or punctuation mark more
+        ("Kitchen", 3),
+        ("Schlafzimmerrollladen", 12),
+        ("Kitchen, Ecobee.", 8),
+        ("Smart home commands.", 7),
+        ("Küche", 3),
+        ("RT-AX82U-0F90", 17),
+        # A character of another script counts at the script's rate
+        ("Кухня", 3),
+        ("Љубав", 3),
+        ("Κουζίνα", 6),
+        ("מטבח", 4),
+        ("ไฟ", 2),
+        ("리빙", 3),
+        ("リビング", 5),
+        ("厨房, 客厅.", 11),
+        # Any other character counts its UTF-8 bytes
         ("😀", 4),
-        # More than one space before a word counts the spaces beyond the first
+        ("Mustang RC (❄|☀)", 15),
+        # A single space counts nothing, and more whitespace its bytes
+        ("a b", 2),
         ("a  b", 3),
         ("", 0),
     ],
@@ -724,23 +733,31 @@ def test_estimate_prompt_tokens(text, tokens):
     assert estimate_prompt_tokens(text) == tokens
 
 
-@pytest.mark.parametrize(
-    "text", ["厨房, 客厅.", "Кухня, Гостиная.", "Küche, Wohnzimmer.", "😀 ❄", "家庭命令。 厨房, 客厅."]
-)
-def test_estimate_prompt_tokens_is_at_least_the_bytes_outside_ascii(text):
-    """Test text outside ASCII counts at least its UTF-8 bytes, the most tokens Whisper's byte-level tokenizer makes."""
-    ascii_runs = sum(len(run) for run in re.findall(r"[A-Za-z0-9]+", text))
-    assert estimate_prompt_tokens(text) >= len(text.encode("utf-8")) - ascii_runs
+# What Whisper's multilingual tokenizer makes of these, with the space a prompt starts with
+WHISPER_TOKENS = [
+    ("Living Room, Kitchen Ceiling Light, Garage Door, Ecobee, Hallway Thermostat.", 19),
+    ("Wohnzimmerlampe, Küchenlicht, Schlafzimmerrollladen, Garagentor, Gästebadheizung.", 31),
+    ("Light salon, Światło w kuchni, Żaluzje sypialnia, Łazienka grzejnik.", 29),
+    ("Свет в гостиной, Лампа на кухне, Шторы в спальне, Гаражные ворота.", 30),
+    ("Φως σαλονιού, Κουζίνα, Γκαράζ, Θερμοστάτης.", 30),
+    ("リビングの照明, キッチンライト, 寝室のカーテン, ガレージのドア.", 35),
+    ("客厅灯, 厨房吊灯, 主卧窗帘, 车库门, 浴室暖气.", 42),
+    ("거실 조명, 주방 천장등, 안방 커튼, 차고 문.", 22),
+    ("RT-AX82U, STR-AN1000, Zigbee2MQTT, Aqara FP2, Roborock S8.", 31),
+]
 
 
-def test_build_prompt_counts_the_budget_in_tokens_for_any_script():
-    """Test a prompt in a script of several bytes a character stays within the budget in bytes, so in tokens."""
-    rooms = "厨房客厅卧室书浴阳台车库走廊花园"
-    groups = [(first + second,) for first, second in itertools.permutations(rooms, 2)]
-    prompt = build_prompt("家庭命令。", groups, 200)
-    assert prompt is not None and prompt != "家庭命令。"
-    # Whisper's tokenizer never makes more tokens than a text has bytes, so this holds whatever the tokenizer does
-    assert len(prompt.encode("utf-8")) <= 200
+@pytest.mark.parametrize(("text", "whisper_tokens"), WHISPER_TOKENS)
+def test_estimate_prompt_tokens_is_close_to_whispers_count(text, whisper_tokens):
+    """Test the estimate errs high by less than twofold, and is at most a tenth under, for a list of rare characters."""
+    assert 0.9 * whisper_tokens <= estimate_prompt_tokens(text) <= 1.8 * whisper_tokens
+
+
+def test_build_prompt_fills_the_budget():
+    """Test the budget is filled to within the cost of a name, so no room is lost to rounding each name up."""
+    prompt = build_prompt("Commands.", [(f"Lamp {'x' * (number % 5 + 1)}{number}",) for number in range(500)], 200)
+    assert prompt is not None
+    assert 185 <= estimate_prompt_tokens(prompt) <= 200
 
 
 @pytest.mark.parametrize(

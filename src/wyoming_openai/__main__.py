@@ -235,9 +235,9 @@ async def main():
         default=env_default("STT_PROMPT_MAX_TOKENS") or DEFAULT_STT_PROMPT_MAX_TOKENS,
         help=(
             "Estimated tokens the names sent with transcribe and read from Home Assistant may bring the STT prompt "
-            "to; names that do not fit are left out, while --stt-prompt is always kept whole. The estimate errs high, "
-            "counting the UTF-8 bytes of characters outside ASCII and a token per 2 ASCII letters, so the default "
-            "stays within Whisper's 223 tokens; models with a longer context, such as Qwen3-ASR, can take more "
+            "to; names that do not fit are left out, while --stt-prompt is always kept whole. The estimate is of "
+            "Whisper's tokens and errs high, so the default stays within Whisper's 223; models with a longer context, "
+            "such as Qwen3-ASR, can take more "
             f"(default: {DEFAULT_STT_PROMPT_MAX_TOKENS}; 0 sends every name)"
         ),
     )

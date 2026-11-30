@@ -40,6 +40,12 @@ _HASS_API_PATHS = ("/api/websocket", "/api")
 _NOT_IN_A_URL = re.compile(r"[\s\"<>]")
 
 
+_WORD = re.compile(r"[^\W_]+")
+_DIGIT = re.compile(r"[0-9]")
+_MACHINE_SYMBOL = re.compile(r"[_\[\]{}|<>\\]")
+_MODEL_CODE_DIGITS = 3  # Digits in a word with a letter in it
+
+
 class HomeAssistantError(Exception):
     """Raised when the names cannot be read from Home Assistant."""
 
@@ -134,6 +140,9 @@ def parse_hass_names(
     4. Every other exposed entity, mostly sensors
     5. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
 
+    Within 2 and 4, a name that adds a word the names before it lack comes before one made of words they already have,
+    such as "Living Room Lights" after "Living Room" and "Kitchen Lights", and a machine-looking name comes last.
+
     A reply that does not have this shape raises, and HomeAssistantNames reports it as a failure.
     """
     friendly_names = {state["entity_id"]: state["attributes"].get("friendly_name") for state in states}
@@ -190,13 +199,53 @@ def parse_hass_names(
         target = used_areas if floor["floor_id"] in used_floor_ids else empty_areas
         target.append(_name_group(name, floor.get("aliases")))
 
-    return (*used_areas, *_take_turns(priority_entities), *empty_areas, *other_entities, *unavailable_entities)
+    seen_words = {word for group in used_areas for word in _group_words(group)}
+    return (
+        *used_areas,
+        *_new_words_first(_take_turns(priority_entities), seen_words),
+        *empty_areas,
+        *_new_words_first(other_entities, seen_words),
+        *unavailable_entities,
+    )
 
 
 def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]:
     """The groups of every domain in turn: the first of each domain, then the second of each, and so on."""
     turns = itertools.zip_longest(*groups_by_domain.values())
     return [group for turn in turns for group in turn if group is not None]
+
+
+def _group_words(group: NameGroup) -> set[str]:
+    return {word.casefold() for name in group for word in _WORD.findall(name)}
+
+
+def _new_words_first(groups: Iterable[NameGroup], seen_words: set[str]) -> list[NameGroup]:
+    """
+    The groups in three parts, each in order: those with a word that seen_words and the groups before them lack, those
+    without one, and the machine-looking ones. The words of the first part are added to seen_words. A language written
+    without spaces has a word of its own in each name, so its order hardly changes.
+    """
+    new: list[NameGroup] = []
+    known: list[NameGroup] = []
+    machine: list[NameGroup] = []
+    for group in groups:
+        # A name someone gave an alias is one they say
+        if len(group) == 1 and _looks_machine_made(group[0]):
+            machine.append(group)
+        elif (words := _group_words(group)) <= seen_words:
+            known.append(group)
+        else:
+            new.append(group)
+            seen_words |= words
+    return [*new, *known, *machine]
+
+
+def _looks_machine_made(name: str) -> bool:
+    """Whether a name has a symbol people do not name things with, or a model code, such as "STR-AN1000"."""
+    return _MACHINE_SYMBOL.search(name) is not None or any(
+        any(character.isalpha() for character in word) and len(_DIGIT.findall(word)) >= _MODEL_CODE_DIGITS
+        for word in name.split()
+    )
 
 
 def _name_group(name: str, aliases: Iterable[object] | None) -> NameGroup:
