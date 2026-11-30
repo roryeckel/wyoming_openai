@@ -188,10 +188,10 @@ HA_LIVE_OPENAI=1 pytest -m ha_live -v -k openai   # $env:HA_LIVE_OPENAI = "1" fi
 
 **The provider lane** runs the first four scenarios against one other provider, defined in a file under
 [`tests/ha_e2e/live/providers/`](ha_e2e/live/providers): official OpenAI over HTTP, streamed (`openai`) or not
-(`openai-unstreamed`), GroqCloud, Mistral, Kokoro-FastAPI, LocalAI, Chatterbox, openai-edge-tts (known broken
-upstream, #139), or the stack's own Speaches, on the plain `OPENAI` backend (`speaches-openai-backend`) or in the
-modes the local lane doesn't run (`speaches-other-modes`). Each file's header says which service and request mode it
-serves, whether it needs a key, and, for a provider that runs locally, how to start its engine from
+(`openai-unstreamed`), GroqCloud, Mistral, Kokoro-FastAPI, LocalAI, Chatterbox, or the stack's own Speaches, on the
+plain `OPENAI` backend (`speaches-openai-backend`) or in the modes the local lane doesn't run
+(`speaches-other-modes`). Each file's header says which service and request mode it serves, whether it needs a key,
+and, for a provider that runs locally, how to start its engine from
 `docker-compose.engines.yml`. The engines run in a project of their own, without host ports, so they don't clash with
 an engine you already run. A preset that serves only one side gets the other from
 [`providers/defaults/speaches.env`](ha_e2e/live/providers/defaults/speaches.env), the stack's own Speaches.
