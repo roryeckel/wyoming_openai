@@ -722,6 +722,13 @@ def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix):
         ("Кухня", 3),
         # The rare letters of Serbian, Macedonian and Belarusian in either case, and those outside the fitted scripts
         ("ЉљЎўЂђ", 9),
+        ("Љ", 2),
+        ("Ў", 2),
+        ("Ђ", 2),
+        # A capital after a space starts a word of its own, and one after a Latin letter is inside one
+        ("Кухня Лампа", 5),
+        ("aЖ", 3),
+        ("Кухня, Лампа", 7),
         ("қө", 4),
         ("Κουζίνα", 6),
         ("מטבח", 4),
@@ -772,7 +779,7 @@ def test_estimate_prompt_tokens_grows_with_capitals(name, lower_case_tokens, cap
 
 
 def test_build_prompt_takes_a_name_that_fills_the_budget_exactly():
-    # "Kitchen" costs 4.2, with its separator
+    # The costs are in tenths, with 20 for the separator: Lamp is 28 and 21 and 22 small letters 125 and 130
     assert build_prompt(None, [("Lamp",), ("Lamp",)], 3) == "Lamp."
     assert build_prompt(None, [("а",)], 3) == "а."
     assert build_prompt(None, [("а" * 21,)], 13) == f"{'а' * 21}."

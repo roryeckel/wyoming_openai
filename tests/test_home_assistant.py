@@ -384,6 +384,15 @@ def test_parse_hass_names_gives_each_domain_a_turn_before_the_words_count():
     assert _parsed_names(names)[:3] == ["Garage Door", "Porch Lamp", "Front Door"]
 
 
+def test_parse_hass_names_gives_the_other_entities_turns_too():
+    names = [("light.a", "Lamp A"), ("light.b", "Lamp B"), ("light.c", "Lamp C")]
+    names += [("lock.a", "Door A"), ("lock.b", "Door B"), ("lock.c", "Door C")]
+    # The first of each, then those that add a word (B, then C) in turn, then the rest in turn
+    assert _parsed_names(names) == ["Lamp A", "Door A", "Lamp B", "Lamp C", "Door B", "Door C"]
+    names = [("light.a", "One"), ("light.b", "Two"), ("light.c", "Three"), ("lock.a", "Four"), ("lock.b", "Five")]
+    assert _parsed_names(names) == ["One", "Four", "Two", "Five", "Three"]
+
+
 def test_parse_hass_names_gives_a_domain_its_turn_with_a_name_that_is_not_machine_looking():
     names = [
         ("scene.a", "gameday_before_flash"),
@@ -439,15 +448,34 @@ def test_parse_hass_names_puts_machine_looking_names_last_in_their_tier():
 
 
 @pytest.mark.parametrize(
-    "name", ["a_b", "a{b", "a}b", "a|b", "a<b", "a>b", "a\\b", "AB123", "D5325F", "YN0013155039", "STR-AN1000"]
+    "name",
+    [
+        "Sony STR-AN1000", "a_b", "a{b", "a}b", "a|b", "a<b", "a>b", "a\\b", "AB123", "D5325F", "YN0013155039",
+        "STR-AN1000",
+    ],
 )
 def test_parse_hass_names_recognizes_machine_looking_names(name):
     assert _parsed_names([("light.a", "Lamp"), ("light.b", name), ("light.c", "Ecobee")]) == ["Lamp", "Ecobee", name]
 
 
-@pytest.mark.parametrize("name", ["AB12", "A123", "Ab123", "ab123", "123", "1080p", "3000K", "Kitchen (left)", "a-b"])
+@pytest.mark.parametrize(
+    "name",
+    ["AB12", "A123", "Ab123", "ab123", "WH-1000xm4", "123", "1080p", "3000K", "Kitchen (left)", "a-b"],
+)
 def test_parse_hass_names_does_not_take_other_names_for_machine_looking(name):
     assert _parsed_names([("light.a", "Lamp"), ("light.b", name), ("light.c", "Ecobee")]) == ["Lamp", name, "Ecobee"]
+
+
+def test_parse_hass_names_splits_words_at_symbols_and_not_at_joiners_or_emoji_selectors():
+    # Split at the hyphen and underscore, so the words are there already
+    names = [("light.a", "Kitchen Lamp"), ("light.b", "Kitchen-Lamp"), ("light.c", "Ecobee")]
+    assert _parsed_names(names) == ["Kitchen Lamp", "Ecobee", "Kitchen-Lamp"]
+    # The selector of an emoji is not a word
+    names = [("light.a", "Kitchen Lamp"), ("light.b", "❤\ufe0f Kitchen"), ("light.c", "Ecobee")]
+    assert _parsed_names(names) == ["Kitchen Lamp", "Ecobee", "❤\ufe0f Kitchen"]
+    # The joiner keeps a Persian word whole, so its parts are not known words
+    names = [("light.a", "می خواب"), ("light.b", "می"), ("light.c", "می‌خواب"), ("light.d", "Lamp")]
+    assert _parsed_names(names) == ["می خواب", "می‌خواب", "Lamp", "می"]
 
 
 def test_parse_hass_names_counts_the_words_of_machine_looking_names():

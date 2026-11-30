@@ -372,7 +372,7 @@ _LATIN_CAPITAL = 1  # At the start of a word, which is also in the rate of the w
 _LATIN_CAPITAL_INSIDE = 5  # Words in capitals are split into more tokens
 _ASCII_DIGIT_OR_PUNCTUATION = 20
 _SCRIPT_CHARACTERS = (
-    # (first, after the last, tenths of a token). Other characters in capitals count their UTF-8 bytes inside a word
+    # (first, after the last, tenths of a token). A capital inside a word counts its UTF-8 bytes instead
     (0x0370, 0x0400, 8),  # Greek
     (0x0400, 0x0460, 5),  # Cyrillic, but those below
     (0x0530, 0x0590, 15),  # Armenian
@@ -383,7 +383,7 @@ _SCRIPT_CHARACTERS = (
     (0x3400, 0xA000, 16),  # Chinese characters
     (0xAC00, 0xD7B0, 11),  # Hangul
 )
-# Cyrillic letters of Serbian, Macedonian and Belarusian
+# Cyrillic letters of Serbian, Macedonian and Belarusian, anywhere in a word
 _RARE_CYRILLIC = frozenset("ЂЃЅЈЉЊЋЌЎЏђѓѕјљњћќўџ")
 _RARE_CYRILLIC_LETTER = 15
 _OTHER_BYTE = 10  # Whisper's tokenizer never makes more tokens than a text has UTF-8 bytes
@@ -435,8 +435,7 @@ def estimate_prompt_tokens(text: str) -> int:
     Latin letters by its length, as a short one is usually a single token, and a character of another script at a rate
     for that script. Capitals count more. The rates err high, so that a prompt filled to the default budget usually
     stays within Whisper's 223 tokens. It is not an upper bound: names unlike the ones the rates were fitted to, such as
-    many rare first names or acronyms, can take more. Other models' tokenizers make more or fewer tokens of the same
-    text.
+    many rare first names, can take more. Other models' tokenizers make more or fewer tokens of the same text.
     """
     return -(-_estimate_tenths(text) // 10)
 

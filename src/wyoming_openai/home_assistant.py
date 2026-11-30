@@ -41,6 +41,7 @@ _HASS_API_PATHS = ("/api/websocket", "/api")
 _NOT_IN_A_URL = re.compile(r"[\s\"<>]")
 
 
+_JOINERS = "\u200c\u200d"  # Zero-width non-joiner and joiner, inside words of Persian and of Indian scripts
 # Symbols nobody says in a name
 _MACHINE_SYMBOL = re.compile(r"[_{}|<>\\]")
 # A model code: a word of capitals, digits and hyphens with 2 capitals and 3 digits or more in it
@@ -141,10 +142,11 @@ def parse_hass_names(
     4. Every other exposed entity, mostly sensors
     5. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
 
-    Within 2 and 4, a name with a word that no name placed before it has comes before one made only of such words, as
-    "Living Room Lights" is after "Living Room" and "Kitchen Lights", and a machine-looking name comes last. The first
-    entity of each domain in 2 is placed before this applies, so that every domain is in the prompt early. The words of
-    STT_PROMPT and of names that end up not fitting the budget are not considered.
+    Within 2 and 4, a name with a word that no name placed before it has comes before one made only of words they have,
+    as "Living Room Lights" is after "Living Room" and "Kitchen Lights", and a machine-looking name comes last. The
+    first entity of each domain in 2 is placed before this applies, so that every domain is in the prompt early. The
+    words of STT_PROMPT and of the names a client sends are not considered, and those of a name that ends up not fitting
+    the budget count all the same.
 
     A reply that does not have this shape raises, and HomeAssistantNames reports it as a failure.
     """
@@ -220,16 +222,19 @@ def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]
 
 
 def _group_words(group: NameGroup) -> set[str]:
-    """The words of a group's names. Letters and their marks, as in Hindi and Thai, make up a word."""
+    """The words of a group's names: letters and digits, with the marks and joiners of scripts such as Hindi."""
     words: set[str] = set()
     for name in group:
         text = unicodedata.normalize("NFC", name).casefold()
-        words.update("".join(_word_character(character) for character in text).split())
+        parts = "".join(_word_character(character) for character in text).split()
+        # Not an emoji's variation selector, which is a mark too
+        words.update(part for part in parts if any(character.isalnum() for character in part))
     return words
 
 
 def _word_character(character: str) -> str:
-    return character if character.isalnum() or unicodedata.category(character).startswith("M") else " "
+    in_word = character.isalnum() or character in _JOINERS or unicodedata.category(character).startswith("M")
+    return character if in_word else " "
 
 
 def _new_words_first(groups: Iterable[NameGroup], seen_words: set[str]) -> list[NameGroup]:
