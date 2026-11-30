@@ -11,6 +11,7 @@ import itertools
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Collection, Iterable
 from typing import Any
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
@@ -40,10 +41,10 @@ _HASS_API_PATHS = ("/api/websocket", "/api")
 _NOT_IN_A_URL = re.compile(r"[\s\"<>]")
 
 
-_WORD = re.compile(r"[^\W_]+")
-_DIGIT = re.compile(r"[0-9]")
-_MACHINE_SYMBOL = re.compile(r"[_\[\]{}|<>\\]")
-_MODEL_CODE_DIGITS = 3  # Digits in a word with a letter in it
+# Symbols nobody says in a name
+_MACHINE_SYMBOL = re.compile(r"[_{}|<>\\]")
+# A model code: a word of capitals, digits and hyphens with 2 capitals and 3 digits or more in it
+_MODEL_CODE = re.compile(r"(?=(?:[^A-Z]*[A-Z]){2})(?=(?:[^0-9]*[0-9]){3})[A-Z0-9-]+")
 
 
 class HomeAssistantError(Exception):
@@ -140,8 +141,10 @@ def parse_hass_names(
     4. Every other exposed entity, mostly sensors
     5. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
 
-    Within 2 and 4, a name that adds a word the names before it lack comes before one made of words they already have,
-    such as "Living Room Lights" after "Living Room" and "Kitchen Lights", and a machine-looking name comes last.
+    Within 2 and 4, a name with a word that no name placed before it has comes before one made only of such words, as
+    "Living Room Lights" is after "Living Room" and "Kitchen Lights", and a machine-looking name comes last. The first
+    entity of each domain in 2 is placed before this applies, so that every domain is in the prompt early. The words of
+    STT_PROMPT and of names that end up not fitting the budget are not considered.
 
     A reply that does not have this shape raises, and HomeAssistantNames reports it as a failure.
     """
@@ -200,13 +203,14 @@ def parse_hass_names(
         target.append(_name_group(name, floor.get("aliases")))
 
     seen_words = {word for group in used_areas for word in _group_words(group)}
-    return (
-        *used_areas,
-        *_new_words_first(_take_turns(priority_entities), seen_words),
-        *empty_areas,
-        *_new_words_first(other_entities, seen_words),
-        *unavailable_entities,
-    )
+    ordered_by_domain = {domain: _machine_made_last(groups) for domain, groups in priority_entities.items()}
+    first_of_each = [groups[0] for groups in ordered_by_domain.values()]
+    seen_words.update(word for group in first_of_each for word in _group_words(group))
+    rest = _take_turns({domain: groups[1:] for domain, groups in ordered_by_domain.items()})
+    commandable = [*first_of_each, *_new_words_first(rest, seen_words)]
+    seen_words.update(word for group in empty_areas for word in _group_words(group))
+    others = _new_words_first(other_entities, seen_words)
+    return (*used_areas, *commandable, *empty_areas, *others, *unavailable_entities)
 
 
 def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]:
@@ -216,36 +220,53 @@ def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]
 
 
 def _group_words(group: NameGroup) -> set[str]:
-    return {word.casefold() for name in group for word in _WORD.findall(name)}
+    """The words of a group's names. Letters and their marks, as in Hindi and Thai, make up a word."""
+    words: set[str] = set()
+    for name in group:
+        text = unicodedata.normalize("NFC", name).casefold()
+        words.update("".join(_word_character(character) for character in text).split())
+    return words
+
+
+def _word_character(character: str) -> str:
+    return character if character.isalnum() or unicodedata.category(character).startswith("M") else " "
 
 
 def _new_words_first(groups: Iterable[NameGroup], seen_words: set[str]) -> list[NameGroup]:
     """
     The groups in three parts, each in order: those with a word that seen_words and the groups before them lack, those
-    without one, and the machine-looking ones. The words of the first part are added to seen_words. A language written
-    without spaces has a word of its own in each name, so its order hardly changes.
+    without one, and the machine-looking ones. The words of them all are added to seen_words. A name written without
+    spaces is a word of its own, so a language such as Chinese keeps its order.
     """
     new: list[NameGroup] = []
     known: list[NameGroup] = []
     machine: list[NameGroup] = []
     for group in groups:
-        # A name someone gave an alias is one they say
-        if len(group) == 1 and _looks_machine_made(group[0]):
+        if _is_machine_made(group):
             machine.append(group)
         elif (words := _group_words(group)) <= seen_words:
             known.append(group)
         else:
             new.append(group)
             seen_words |= words
+    for group in machine:
+        seen_words |= _group_words(group)
     return [*new, *known, *machine]
 
 
-def _looks_machine_made(name: str) -> bool:
-    """Whether a name has a symbol people do not name things with, or a model code, such as "STR-AN1000"."""
-    return _MACHINE_SYMBOL.search(name) is not None or any(
-        any(character.isalpha() for character in word) and len(_DIGIT.findall(word)) >= _MODEL_CODE_DIGITS
-        for word in name.split()
-    )
+def _machine_made_last(groups: Iterable[NameGroup]) -> list[NameGroup]:
+    return sorted(groups, key=_is_machine_made)
+
+
+def _is_machine_made(group: NameGroup) -> bool:
+    """
+    Whether a group's name has a symbol nobody says, or a model code such as "STR-AN1000". A name someone gave an alias
+    is one they say.
+    """
+    name, *aliases = group
+    if aliases:
+        return False
+    return _MACHINE_SYMBOL.search(name) is not None or any(_MODEL_CODE.fullmatch(word) for word in name.split())
 
 
 def _name_group(name: str, aliases: Iterable[object] | None) -> NameGroup:

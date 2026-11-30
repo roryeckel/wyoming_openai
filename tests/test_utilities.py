@@ -681,18 +681,20 @@ def test_build_prompt_and_keywords_take_every_name_with_no_limit():
         # The smallest name takes 2.5: one character of the cheapest script, and two for the separator after it
         (None, 3, True),
         (None, 2, False),
-        # "Smart home commands." takes 6.2
+        # "Smart home commands." takes 6.3
         ("Smart home commands.", 9, True),
         ("Smart home commands.", 8, False),
         # The "." a prefix is ended with counts too
         ("Smart home commands", 8, False),
+        # "а." takes 2.5, so the smallest name fills the budget exactly
+        ("а.", 5, True),
         ("A long prompt", 0, True),
     ],
 )
 def test_prompt_has_room_for_names(prefix, max_tokens, has_room):
     assert prompt_has_room_for_names(prefix, max_tokens) is has_room
-    # It agrees with the prompt that is built
-    assert (build_prompt(prefix, [("A",)], max_tokens) != prefix) is has_room
+    # It agrees with the prompt that is built from the smallest name
+    assert (build_prompt(prefix, [("а",)], max_tokens) != prefix) is has_room
 
 
 @pytest.mark.parametrize("prefix", ["A long prompt that does not leave room for any name ", None])
@@ -710,10 +712,17 @@ def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix):
         ("Kitchen, Ecobee.", 8),
         ("Smart home commands.", 7),
         ("Küche", 3),
-        ("RT-AX82U-0F90", 17),
+        ("RT-AX82U-0F90", 19),
+        ("Living Room", 3),
+        # Capitals count more: 0.1 at the start of a Latin word and 0.5 inside it, and in another script the bytes
+        ("LIVING ROOM", 7),
+        ("КУХНЯ", 9),
+        ("ΚΟΥΖΙΝΑ", 13),
         # A character of another script counts at the script's rate
         ("Кухня", 3),
-        ("Љубав", 3),
+        # The rare letters of Serbian, Macedonian and Belarusian in either case, and those outside the fitted scripts
+        ("ЉљЎўЂђ", 9),
+        ("қө", 4),
         ("Κουζίνα", 6),
         ("מטבח", 4),
         ("ไฟ", 2),
@@ -722,10 +731,15 @@ def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix):
         ("厨房, 客厅.", 11),
         # Any other character counts its UTF-8 bytes
         ("😀", 4),
-        ("Mustang RC (❄|☀)", 15),
-        # A single space counts nothing, and more whitespace its bytes
+        ("Mustang RC (❄|☀)", 16),
+        ("ա", 2),
+        ("Ա", 2),
+        ("ἀἀἀ", 3),
+        # A single space counts nothing, and other whitespace its bytes
         ("a b", 2),
         ("a  b", 3),
+        ("a\nb", 3),
+        ("\r\n", 2),
         ("", 0),
     ],
 )
@@ -745,6 +759,24 @@ WHISPER_TOKENS = [
     ("거실 조명, 주방 천장등, 안방 커튼, 차고 문.", 22),
     ("RT-AX82U, STR-AN1000, Zigbee2MQTT, Aqara FP2, Roborock S8.", 31),
 ]
+
+
+@pytest.mark.parametrize(
+    ("name", "lower_case_tokens", "capitals_tokens"),
+    [("Living Room Ceiling Light", 5, 13), ("Кухня", 2, 5), ("Κουζίνα", 4, 8)],
+)
+def test_estimate_prompt_tokens_grows_with_capitals(name, lower_case_tokens, capitals_tokens):
+    """Test the estimate of a name in capitals, which Whisper's tokenizer splits into more tokens, is not under that."""
+    assert estimate_prompt_tokens(name) >= lower_case_tokens
+    assert estimate_prompt_tokens(name.upper()) >= capitals_tokens
+
+
+def test_build_prompt_takes_a_name_that_fills_the_budget_exactly():
+    # "Kitchen" costs 4.2, with its separator
+    assert build_prompt(None, [("Lamp",), ("Lamp",)], 3) == "Lamp."
+    assert build_prompt(None, [("а",)], 3) == "а."
+    assert build_prompt(None, [("а" * 21,)], 13) == f"{'а' * 21}."
+    assert build_prompt(None, [("а" * 22,)], 13) == f"{'а' * 22}."
 
 
 @pytest.mark.parametrize(("text", "whisper_tokens"), WHISPER_TOKENS)

@@ -320,71 +320,161 @@ def _entity_states(names):
     return [{"entity_id": entity_id, "state": "on", "attributes": {"friendly_name": name}} for entity_id, name in names]
 
 
+def _parsed_names(names, entries=None, areas=(), **aliases):
+    entries = {**{entity_id: {} for entity_id, _ in names}, **(entries or {})}
+    for entity_id, alias in aliases.items():
+        entries[entity_id.replace("__", ".")]["aliases"] = alias
+    exposed_ids = [entity_id for entity_id, _ in names]
+    parsed = parse_hass_names(exposed_ids, _entity_states(names), entries, [], list(areas), [])
+    return [group[0] for group in parsed]
+
+
 def test_parse_hass_names_puts_names_that_add_a_word_first():
-    """Test names made of words the prompt already has come after those that add one."""
+    """Test names made of words the prompt already has come after those that add one, in each tier."""
     names = [
         ("light.a", "Kitchen Light"),
-        ("light.b", "Living Room Lamp"),
-        ("light.c", "Kitchen Lamp"),
-        ("light.d", "LIVING ROOM LIGHT"),
+        ("light.b", "Kitchen Lamp"),
+        ("light.c", "KITCHEN LIGHT"),
+        ("light.d", "Living Room Lamp"),
         ("light.e", "Ecobee"),
-        ("sensor.a", "Kitchen Humidity"),
-        ("sensor.b", "Ecobee Lamp"),
-        ("sensor.c", "Humidity Living Room"),
+        ("sensor.a", "Kitchen Lamp Ecobee"),
+        ("sensor.b", "Attic"),
+        ("sensor.c", "Boiler Power"),
+        ("sensor.d", "Kitchen Humidity"),
+        ("sensor.e", "Humidity Boiler"),
     ]
-    areas = [{"area_id": "kitchen", "name": "Kitchen"}]
-    entries = {"light.a": {"area_id": "kitchen"}}
+    areas = [{"area_id": "kitchen", "name": "Kitchen"}, {"area_id": "attic", "name": "Attic"}]
 
-    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), entries, [], areas, [])
-
-    assert [group[0] for group in parsed] == [
+    assert _parsed_names(names, {"light.a": {"area_id": "kitchen"}}, areas) == [
         "Kitchen",
-        # Adds Light, then Living, Room and Lamp, then Ecobee
+        # The first light is placed before this applies
         "Kitchen Light",
+        "Kitchen Lamp",
         "Living Room Lamp",
         "Ecobee",
-        # Made of words that are there, in any case
-        "Kitchen Lamp",
-        "LIVING ROOM LIGHT",
-        # The other entities, in the same way
+        "KITCHEN LIGHT",
+        # The area without an entity
+        "Attic",
+        "Boiler Power",
         "Kitchen Humidity",
-        "Ecobee Lamp",
-        "Humidity Living Room",
+        "Kitchen Lamp Ecobee",
+        "Attic",
+        "Humidity Boiler",
     ]
+
+
+def test_parse_hass_names_counts_the_words_of_areas_and_aliases():
+    names = [
+        ("light.a", "Attic Lamp"),
+        ("light.b", "Cellar"),
+        ("light.c", "Front"),
+        ("light.d", "Porch Lamp"),
+        ("light.e", "Ecobee"),
+    ]
+    areas = [{"area_id": "cellar", "name": "Cellar"}]
+    # Cellar is an area that holds an entity, and Porch an alias of the third light
+    parsed = _parsed_names(names, {"light.b": {"area_id": "cellar"}}, areas, light__c=["Porch"])
+    assert parsed == ["Cellar", "Attic Lamp", "Front", "Ecobee", "Cellar", "Porch Lamp"]
+
+
+def test_parse_hass_names_gives_each_domain_a_turn_before_the_words_count():
+    """Test a home with many lights that each have a word of their own still gets its locks and covers in."""
+    names = [("cover.a", "Garage Door"), ("light.0", "Porch Lamp"), ("lock.a", "Front Door")]
+    names += [(f"light.{number}", f"Word{number} Ceiling Light") for number in range(1, 20)]
+    assert _parsed_names(names)[:3] == ["Garage Door", "Porch Lamp", "Front Door"]
+
+
+def test_parse_hass_names_gives_a_domain_its_turn_with_a_name_that_is_not_machine_looking():
+    names = [
+        ("scene.a", "gameday_before_flash"),
+        ("scene.b", "Movie Night"),
+        ("switch.a", "fan_power"),
+        ("light.a", "X"),
+    ]
+    # The domain of the switch has no other name, so it gets its turn with that one
+    assert _parsed_names(names) == ["Movie Night", "fan_power", "X", "gameday_before_flash"]
 
 
 def test_parse_hass_names_puts_machine_looking_names_last_in_their_tier():
     names = [
-        ("light.a", "gameday_before_flash"),
-        ("light.b", "STR-AN1000"),
-        ("light.c", "Start [Remote]"),
-        ("light.d", "Zone 101"),
-        ("light.e", "RT-AX82U-0F90"),
-        ("light.f", "SHIELD"),
+        ("light.a", "Lamp"),
+        ("light.b", "gameday_before_flash"),
+        ("light.c", "STR-AN1000"),
+        ("light.d", "Start {Remote}"),
+        ("light.e", "Zone 101"),
+        ("light.f", "RT-AX82U-0F90"),
         ("light.g", "Aqara FP2"),
+        ("light.h", "101房间灯"),
+        ("light.i", "客厅灯[主]"),
+        ("light.j", "100W Lamp"),
+        ("light.k", "7:00AM Wake"),
+        ("light.l", "Room101"),
+        ("light.m", "Lamp"),
         ("sensor.a", "Power"),
+        ("sensor.b", "Power"),
+        ("sensor.c", "Boiler"),
+        ("sensor.d", "Lamp 3"),
     ]
-    entries = {"light.e": {"aliases": ["Router"]}}
-
-    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), entries, [], [], [])
-
-    assert [group[0] for group in parsed] == [
-        # A number of its own, fewer than 3 digits in a word, and a name with an alias are not machine-looking
+    assert _parsed_names(names, light__f=["Router"]) == [
+        "Lamp",
+        # A number of its own, fewer than 2 capitals or 3 digits in a word, other symbols, and a name with an alias
         "Zone 101",
         "RT-AX82U-0F90",
-        "SHIELD",
         "Aqara FP2",
+        "101房间灯",
+        "客厅灯[主]",
+        "100W Lamp",
+        "7:00AM Wake",
+        "Room101",
+        # Made of a word that is there, before the machine-looking ones
+        "Lamp",
         "gameday_before_flash",
         "STR-AN1000",
-        "Start [Remote]",
+        "Start {Remote}",
         "Power",
+        "Boiler",
+        "Lamp 3",
+        "Power",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", ["a_b", "a{b", "a}b", "a|b", "a<b", "a>b", "a\\b", "AB123", "D5325F", "YN0013155039", "STR-AN1000"]
+)
+def test_parse_hass_names_recognizes_machine_looking_names(name):
+    assert _parsed_names([("light.a", "Lamp"), ("light.b", name), ("light.c", "Ecobee")]) == ["Lamp", "Ecobee", name]
+
+
+@pytest.mark.parametrize("name", ["AB12", "A123", "Ab123", "ab123", "123", "1080p", "3000K", "Kitchen (left)", "a-b"])
+def test_parse_hass_names_does_not_take_other_names_for_machine_looking(name):
+    assert _parsed_names([("light.a", "Lamp"), ("light.b", name), ("light.c", "Ecobee")]) == ["Lamp", name, "Ecobee"]
+
+
+def test_parse_hass_names_counts_the_words_of_machine_looking_names():
+    names = [
+        ("light.a", "Lamp"),
+        ("light.b", "Sony STR-AN1000"),
+        ("sensor.a", "Sony"),
+        ("sensor.b", "Boiler"),
+    ]
+    assert _parsed_names(names) == ["Lamp", "Sony STR-AN1000", "Boiler", "Sony"]
+
+
+def test_parse_hass_names_keeps_marks_in_words():
+    """Test a Hindi word is not split at its vowel signs, which would make other words of its letters."""
+    names = [("light.a", "पंखा"), ("light.b", "दरवाज़ा"), ("light.c", "पूजा"), ("light.d", "टीवी")]
+    assert _parsed_names(names) == ["पंखा", "दरवाज़ा", "पूजा", "टीवी"]
+    # A decomposed name is the same word as the composed one
+    assert _parsed_names([("light.a", "Caf\u00e9"), ("light.b", "Cafe\u0301"), ("light.c", "Lamp")]) == [
+        "Caf\u00e9",
+        "Lamp",
+        "Cafe\u0301",
     ]
 
 
 def test_parse_hass_names_keeps_the_order_of_a_language_without_spaces():
     names = [("light.a", "厨房灯"), ("light.b", "客厅灯"), ("light.c", "厨房吊灯")]
-    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), {}, [], [], [])
-    assert [group[0] for group in parsed] == ["厨房灯", "客厅灯", "厨房吊灯"]
+    assert _parsed_names(names) == [name for _, name in names]
 
 
 @pytest.mark.parametrize("child_area_id, area", [(None, "Kitchen"), ("attic", "Attic")])

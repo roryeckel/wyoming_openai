@@ -360,20 +360,21 @@ _PROMPT_TOKEN_PIECES = re.compile(
     re.DOTALL,
 )
 # What estimate_prompt_tokens() counts for each piece, in tenths of a token. They were fitted to what Whisper's
-# multilingual tokenizer makes of 240,000 entity names in 42 languages, from Home Assistant's own translations, and
-# checked with the same kind of names, so that a prompt filled to the default budget of 200 stays within Whisper's
-# 223 tokens. Scripts outside those languages count their UTF-8 bytes, except Arabic and Thai, whose rates come from
+# multilingual tokenizer makes of 240,000 entity names in 42 languages, from Home Assistant's own translations, in
+# their own case, Title Case and capitals, so that a prompt filled to the default budget of 200 stays within Whisper's
+# 223 tokens. The scripts outside those languages count their UTF-8 bytes, except Arabic and Thai, whose rates come from
 # a few dozen names
 _LATIN_WORD = 7
 _LATIN_WORD_LETTERS = 5  # A word of up to this many letters is usually a single token, as most English words are
 _LATIN_LETTER_BEYOND = 7
 _LATIN_ACCENTED_LETTER = 15
+_LATIN_CAPITAL = 1  # At the start of a word, which is also in the rate of the word
+_LATIN_CAPITAL_INSIDE = 5  # Words in capitals are split into more tokens
 _ASCII_DIGIT_OR_PUNCTUATION = 20
 _SCRIPT_CHARACTERS = (
-    # (first, after the last, tenths of a token)
+    # (first, after the last, tenths of a token). Other characters in capitals count their UTF-8 bytes inside a word
     (0x0370, 0x0400, 8),  # Greek
-    (0x0458, 0x0460, 15),  # Cyrillic letters that Serbian and Macedonian use
-    (0x0400, 0x0530, 5),  # Other Cyrillic
+    (0x0400, 0x0460, 5),  # Cyrillic, but those below
     (0x0530, 0x0590, 15),  # Armenian
     (0x0590, 0x0700, 8),  # Hebrew and Arabic
     (0x0E00, 0x0E80, 10),  # Thai
@@ -382,6 +383,9 @@ _SCRIPT_CHARACTERS = (
     (0x3400, 0xA000, 16),  # Chinese characters
     (0xAC00, 0xD7B0, 11),  # Hangul
 )
+# Cyrillic letters of Serbian, Macedonian and Belarusian
+_RARE_CYRILLIC = frozenset("ЂЃЅЈЉЊЋЌЎЏђѓѕјљњћќўџ")
+_RARE_CYRILLIC_LETTER = 15
 _OTHER_BYTE = 10  # Whisper's tokenizer never makes more tokens than a text has UTF-8 bytes
 # OpenAI rejects a whole transcription request, or session update, with a keyword that holds one of these
 _KEYWORD_REJECTED_CHARACTERS = re.compile(r"[<>\r\n]")
@@ -396,25 +400,32 @@ def clean_name(name: object) -> str | None:
 
 def _estimate_tenths(text: str) -> int:
     tenths = 0
+    inside_word = False
     for piece in _PROMPT_TOKEN_PIECES.finditer(text):
         if word := piece.group("latin"):
             tenths += _LATIN_WORD + _LATIN_LETTER_BEYOND * max(0, len(word) - _LATIN_WORD_LETTERS)
             tenths += _LATIN_ACCENTED_LETTER * sum(not character.isascii() for character in word)
+            tenths += _LATIN_CAPITAL * word[0].isupper()
+            tenths += _LATIN_CAPITAL_INSIDE * sum(character.isupper() for character in word[1:])
         elif space := piece.group("space"):
-            # A space joins the word after it, as in Whisper's tokenizer, and more whitespace counts its bytes
-            tenths += _OTHER_BYTE * (len(space.encode("utf-8")) - 1)
+            # A space joins the word after it, as in Whisper's tokenizer, and other whitespace counts its bytes
+            tenths += _OTHER_BYTE * (len(space.encode("utf-8")) - space.endswith(" "))
         elif (other := piece.group("other")).isascii():
             tenths += _ASCII_DIGIT_OR_PUNCTUATION
         else:
-            tenths += _script_tenths(other)
+            tenths += _script_tenths(other, inside_word)
+        inside_word = piece.group("latin") is not None or piece.group().isalpha()
     return tenths
 
 
-def _script_tenths(character: str) -> int:
-    code = ord(character)
-    for first, after_last, tenths in _SCRIPT_CHARACTERS:
-        if first <= code < after_last:
-            return tenths
+def _script_tenths(character: str, inside_word: bool) -> int:
+    if character in _RARE_CYRILLIC:
+        return _RARE_CYRILLIC_LETTER
+    if not (inside_word and character.isupper()):
+        code = ord(character)
+        for first, after_last, tenths in _SCRIPT_CHARACTERS:
+            if first <= code < after_last:
+                return tenths
     return _OTHER_BYTE * len(character.encode("utf-8"))
 
 
@@ -422,9 +433,10 @@ def estimate_prompt_tokens(text: str) -> int:
     """
     An estimate of how many tokens Whisper's tokenizer makes of a prompt, from the kinds of characters in it: a word of
     Latin letters by its length, as a short one is usually a single token, and a character of another script at a rate
-    for that script. The rates err high, so that a prompt filled to the default budget stays within Whisper's 223
-    tokens, whatever the language of the names. It is not an upper bound: names unlike the ones the rates were fitted
-    to can take more. Other models' tokenizers make more or fewer tokens of the same text.
+    for that script. Capitals count more. The rates err high, so that a prompt filled to the default budget usually
+    stays within Whisper's 223 tokens. It is not an upper bound: names unlike the ones the rates were fitted to, such as
+    many rare first names or acronyms, can take more. Other models' tokenizers make more or fewer tokens of the same
+    text.
     """
     return -(-_estimate_tenths(text) // 10)
 
