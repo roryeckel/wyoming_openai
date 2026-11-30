@@ -346,14 +346,40 @@ def test_without_credentials_finds_a_key_in_another_and_as_repr_and_json_show_it
     assert without_credentials(text, [short, long, odd]) == "... ... '...' \"...\""
 
 
+@pytest.mark.parametrize(
+    ("key", "text", "expected"),
+    [
+        ("abc123", "invalid key abc123", "invalid key ..."),
+        ("abc123", "Bearer abc123, 'abc123' key=abc123.", "Bearer ..., '...' key=...."),
+        ("1", "port 10300, key 1", "port 10300, key ..."),
+        ("k.y", "key k.y, not kxy", "key ..., not kxy"),
+        ("k'y", """{'x': "k'y"}""", """{'x': "..."}"""),
+        ("sk-15-character", "wrong: sk-15-character", "wrong: ..."),
+        # Where a longer key would be part of a longer word as well
+        ("sk-16-characters", "xsk-16-charactersx", "x...x"),
+        # A name that a rule goes by: what is censored by it has to be censored first
+        ("token", '{"access_token": "abc"}', '{"access_token": "..."}'),
+        ("Authorization", "> Authorization: Bearer abc", "> ...: ..."),
+        ("GET", "> GET /v1?api-key=abc HTTP/1.1", "> ... /v1?... HTTP/1.1"),
+        ("http", "http://user:pw@host/?a=b", "...://...@host/?..."),
+    ],
+)
+def test_without_credentials_finds_a_key_of_any_length(key, text, expected):
+    assert without_credentials(text, [key]) == expected
+
+
+def test_without_credentials_finds_the_longer_of_two_short_keys_first():
+    assert without_credentials("abc-1 abc", ["abc", "abc-1"]) == "... ..."
+
+
 def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
     log_path = tmp_path / "wyoming_openai.log"
-    configured = "a-made-up-configured-value"
-    with _configured_logging("DEBUG", log_path, secrets=[configured, "none", "", None]):
-        logging.getLogger("a_library_added_later").debug("sending %r, none of it short", {"x": configured})
+    configured, short = "a-made-up-configured-value", "none"
+    with _configured_logging("DEBUG", log_path, secrets=[configured, short, "", None]):
+        logging.getLogger("a_library_added_later").debug("sending %r and 'none', nonetheless", {"x": configured})
         log = _log_text(log_path)
 
-    assert "DEBUG:a_library_added_later:sending {'x': '...'}, none of it short\n" in log
+    assert "DEBUG:a_library_added_later:sending {'x': '...'} and '...', nonetheless\n" in log
 
 
 @pytest.mark.parametrize(

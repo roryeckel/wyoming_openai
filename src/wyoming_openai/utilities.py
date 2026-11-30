@@ -478,8 +478,17 @@ _REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
 _PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
 _ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
 
-# A shorter key is a placeholder, such as "none", that could be part of any text
-_MIN_SECRET_LENGTH = 16
+# A shorter key can be part of an ordinary word, or be one, as a placeholder such as "none" is
+_MIN_DISTINCTIVE_KEY_LENGTH = 16
+
+
+def _censor_keys(text: str, keys: list[str], *, whole_words: bool) -> str:
+    # As repr() and JSON show them as well, and the longest first, as one can be the start of another
+    shown = {form for key in keys for form in (key, repr(key)[1:-1], json.dumps(key)[1:-1])}
+    pattern = "|".join(re.escape(form) for form in sorted(shown, key=len, reverse=True))
+    if not pattern:
+        return text
+    return re.sub(rf"(?<!\w)(?:{pattern})(?!\w)" if whole_words else pattern, "...", text)
 
 
 def _censor_named_value(match: re.Match[str]) -> str:
@@ -497,11 +506,8 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     A library that logs a credential in another form needs a rule of its own here. Like without_url_credentials(), it
     takes linear time.
     """
-    secrets = [secret for secret in secrets if secret and len(secret) >= _MIN_SECRET_LENGTH]
-    # As repr() and JSON show them as well, and the longest first, as one can be the start of another
-    shown = {form for secret in secrets for form in (secret, repr(secret)[1:-1], json.dumps(secret)[1:-1])}
-    for secret in sorted(shown, key=len, reverse=True):
-        text = text.replace(secret, "...")
+    keys = [secret for secret in secrets if secret]
+    text = _censor_keys(text, [key for key in keys if len(key) >= _MIN_DISTINCTIVE_KEY_LENGTH], whole_words=False)
     # Before the URLs: censoring a URL's query takes the end of the header it is in along
     for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
         text = pattern.sub(_censor_named_value, text)
@@ -509,7 +515,8 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
     for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
         text = pattern.sub(r"\1...", text)
-    return text
+    # Last, as a short key can be a word the rules above go by, such as "token"
+    return _censor_keys(text, [key for key in keys if len(key) < _MIN_DISTINCTIVE_KEY_LENGTH], whole_words=True)
 
 
 def create_json_object_parser(option_name: str) -> Callable[[str], dict[str, object]]:
