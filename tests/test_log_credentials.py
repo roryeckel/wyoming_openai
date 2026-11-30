@@ -422,9 +422,10 @@ async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypa
         f"http:/user:{SECRET}@127.0.0.1:1/v1",
         f" http://user:{SECRET}@127.0.0.1:1/v1",
         f"http://user:{SECRET}@/v1",
-        # The log's redaction would take the URL to end at the quote
+        # The log's redaction would take the URL to end at the quote or angle bracket
         f'http://host"/v1?api-key={SECRET}',
         f'http://[::1%"]/v1?api-key={SECRET}',
+        f"http://[::1%<eth0>]/v1?api-key={SECRET}",
     ],
 )
 async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monkeypatch, capsys, service, url):
