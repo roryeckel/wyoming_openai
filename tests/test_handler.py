@@ -10074,18 +10074,20 @@ async def test_http_transcription_adds_no_names_for_models_that_take_no_prompt(
 
 
 @pytest.mark.asyncio
+# Names sent as keywords, and in the prompt
+@pytest.mark.parametrize("model_name", ["gpt-live-transcribe", "gpt-4o-transcribe"])
 async def test_a_transcribe_with_other_names_during_a_realtime_recording_is_reported(
-    enhanced_handler, mock_info, mock_clients, caplog
+    enhanced_handler, mock_info, mock_clients, caplog, model_name
 ):
     """Test names a Realtime session can no longer take are reported, and kept for the next audio stream."""
-    stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name="gpt-live-transcribe")
+    stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name=model_name)
     stt_client.backend = OpenAIBackend.OPENAI
     enhanced_handler._stt_transcript_names = True
     connection = _FakeRealtimeConnection([])
     stt_client.realtime.connect = Mock(return_value=_FakeRealtimeConnectionManager(connection))
 
     def transcribe(*names):
-        return Event(type="transcribe", data={"name": "gpt-live-transcribe", "transcript_names": list(names)})
+        return Event(type="transcribe", data={"name": model_name, "transcript_names": list(names)})
 
     assert await enhanced_handler.handle_event(transcribe("Ecobee"))
     await enhanced_handler.handle_event(Event(type="audio-start", data={"rate": 24000, "width": 2, "channels": 1}))
