@@ -316,6 +316,77 @@ def test_parse_hass_names_takes_turns_by_domain_and_puts_unavailable_entities_la
     )
 
 
+def _entity_states(names):
+    return [{"entity_id": entity_id, "state": "on", "attributes": {"friendly_name": name}} for entity_id, name in names]
+
+
+def test_parse_hass_names_puts_names_that_add_a_word_first():
+    """Test names made of words the prompt already has come after those that add one."""
+    names = [
+        ("light.a", "Kitchen Light"),
+        ("light.b", "Living Room Lamp"),
+        ("light.c", "Kitchen Lamp"),
+        ("light.d", "LIVING ROOM LIGHT"),
+        ("light.e", "Ecobee"),
+        ("sensor.a", "Kitchen Humidity"),
+        ("sensor.b", "Ecobee Lamp"),
+        ("sensor.c", "Humidity Living Room"),
+    ]
+    areas = [{"area_id": "kitchen", "name": "Kitchen"}]
+    entries = {"light.a": {"area_id": "kitchen"}}
+
+    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), entries, [], areas, [])
+
+    assert [group[0] for group in parsed] == [
+        "Kitchen",
+        # Adds Light, then Living, Room and Lamp, then Ecobee
+        "Kitchen Light",
+        "Living Room Lamp",
+        "Ecobee",
+        # Made of words that are there, in any case
+        "Kitchen Lamp",
+        "LIVING ROOM LIGHT",
+        # The other entities, in the same way
+        "Kitchen Humidity",
+        "Ecobee Lamp",
+        "Humidity Living Room",
+    ]
+
+
+def test_parse_hass_names_puts_machine_looking_names_last_in_their_tier():
+    names = [
+        ("light.a", "example_scene_name"),
+        ("light.b", "XQ-ZB4500"),
+        ("light.c", "Start [Remote]"),
+        ("light.d", "Zone 101"),
+        ("light.e", "QW-ZK47M-3B61"),
+        ("light.f", "BEACON"),
+        ("light.g", "Aqara FP2"),
+        ("sensor.a", "Power"),
+    ]
+    entries = {"light.e": {"aliases": ["Router"]}}
+
+    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), entries, [], [], [])
+
+    assert [group[0] for group in parsed] == [
+        # A number of its own, fewer than 3 digits in a word, and a name with an alias are not machine-looking
+        "Zone 101",
+        "QW-ZK47M-3B61",
+        "BEACON",
+        "Aqara FP2",
+        "example_scene_name",
+        "XQ-ZB4500",
+        "Start [Remote]",
+        "Power",
+    ]
+
+
+def test_parse_hass_names_keeps_the_order_of_a_language_without_spaces():
+    names = [("light.a", "厨房灯"), ("light.b", "客厅灯"), ("light.c", "厨房吊灯")]
+    parsed = parse_hass_names([entity_id for entity_id, _ in names], _entity_states(names), {}, [], [], [])
+    assert [group[0] for group in parsed] == ["厨房灯", "客厅灯", "厨房吊灯"]
+
+
 @pytest.mark.parametrize("child_area_id, area", [(None, "Kitchen"), ("attic", "Attic")])
 def test_parse_hass_names_takes_the_area_of_a_parent_device(child_area_id, area):
     states = [{"entity_id": "light.lamp", "state": "on", "attributes": {"friendly_name": "Lamp"}}]
