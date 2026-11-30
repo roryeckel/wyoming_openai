@@ -299,6 +299,7 @@ async def main():
     # Home Assistant names for the STT prompt
     parser.add_argument(
         "--stt-hass-token",
+        type=str.strip,
         default=env_default("STT_HASS_TOKEN"),
         help=(
             "Long-lived access token of a Home Assistant administrator. With --stt-hass-url, the names of the "
@@ -460,7 +461,7 @@ async def main():
         args.log_file,
         max_bytes=args.log_max_bytes,
         backup_count=args.log_backup_count,
-        secrets=[args.stt_openai_key, args.tts_openai_key],
+        secrets=[args.stt_openai_key, args.tts_openai_key, args.stt_hass_token],
     )
     _logger = logging.getLogger(__name__)
 

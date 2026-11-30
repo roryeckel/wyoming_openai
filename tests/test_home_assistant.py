@@ -199,18 +199,47 @@ async def until(condition, timeout=5.0):
         ("http://homeassistant.local:8123/api", "ws://homeassistant.local:8123/api/websocket"),
         ("https://example.com/ha/api/", "wss://example.com/ha/api/websocket"),
         ("http://ha:8123/api/websocket", "ws://ha:8123/api/websocket"),
+        (" http://ha:8123\n", "ws://ha:8123/api/websocket"),
+        ("http://[::1]:8123", "ws://[::1]:8123/api/websocket"),
+        ("https://user:p%40ss@ha.example.com", "wss://user:p%40ss@ha.example.com/api/websocket"),
     ],
 )
 def test_hass_websocket_url(url, expected):
     assert hass_websocket_url(url) == expected
 
 
-@pytest.mark.parametrize("url", ["ftp://ha", "ws://ha:8123", "homeassistant.local:8123", "http:///"])
-def test_hass_websocket_url_rejects_other_urls(url):
-    with pytest.raises(ValueError, match="Home Assistant URL"):
-        hass_websocket_url(url)
-    with pytest.raises(ValueError, match="Home Assistant URL"):
-        HomeAssistantNames(TOKEN, url)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://ha",
+        "ws://ha:8123",
+        "homeassistant.local:8123",
+        "http:///",
+        "http://ha:port",
+        "http://ha:0",
+        "http://ha:65536",
+        "http://[::1",
+        # Nor with a password that the log would show part of, or the error printed at startup
+        "u:hunter2@ha:8123",
+        "http://u:hunter2@/",
+        "http://u:hunter2@:8123",
+        "http://u:hunter2#x@ha:8123",
+        "http://u:hunter2/x@ha:8123",
+        "http://u:hunter2?x@ha:8123",
+        "http://u:12/hunter2@ha:8123",
+        "http://u:hunter2[@ha:8123",
+        "http://u:hunter2\u2100@ha:8123",
+        "http://u:hunter2 x@ha:8123",
+        'http://u:hunter2"x@ha:8123',
+        "http://u:hunter2<x@ha:8123",
+        "http://u:hunter2>x@ha:8123",
+    ],
+)
+def test_hass_websocket_url_rejects_other_urls_without_quoting_them(url):
+    for make in (hass_websocket_url, lambda url: HomeAssistantNames(TOKEN, url)):
+        with pytest.raises(ValueError, match="Home Assistant URL must be") as exc_info:
+            make(url)
+        assert "hunter2" not in str(exc_info.value)
 
 
 def test_parse_hass_names_ranks_exposed_names():
