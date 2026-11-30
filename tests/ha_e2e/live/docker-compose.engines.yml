@@ -82,25 +82,6 @@ services:
         done
         echo "LocalAI lists every model; restart it to register their backends"
 
-  openai-edge-tts:
-    profiles: [openai-edge-tts]
-    image: travisvn/openai-edge-tts:latest
-    container_name: ha_live_openai_edge_tts
-    restart: "no"
-    environment:
-      PORT: "5050"
-      DEFAULT_SPEED: "1.0"
-      DEFAULT_LANGUAGE: en-US
-      REQUIRE_API_KEY: "False"
-      REMOVE_FILTER: "False"
-      EXPAND_API: "False"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5050/v1/models', timeout=5)"]
-      interval: 10s
-      timeout: 10s
-      retries: 30
-      start_period: 20s
-
   chatterbox-tts:
     # On the CPU its long replies time out: run it with docker-compose.engines.gpu.yml
     profiles: [chatterbox]

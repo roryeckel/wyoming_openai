@@ -81,8 +81,7 @@ For a request-shape change, each mode it touches runs on:
   (`localai`)
 - one third-party provider on the plain `OPENAI` backend that serves that
   service: `speaches-openai-backend` is free for both, and `groq` (both),
-  `mistral` (STT) or `chatterbox` (TTS) count too. `openai-edge-tts` is known
-  broken upstream (#139)
+  `mistral` (STT) or `chatterbox` (TTS) count too
 
 Some combinations have no preset: no third-party preset streams STT or speaks
 Realtime, for example. The plan names each such combination as not covered,
