@@ -467,15 +467,18 @@ def test_parse_hass_names_does_not_take_other_names_for_machine_looking(name):
 
 
 def test_parse_hass_names_splits_words_at_symbols_and_not_at_joiners_or_emoji_selectors():
-    # Split at the hyphen and underscore, so the words are there already
+    # Split at a hyphen and an underscore, so the words are there already. An alias keeps the latter from being last
     names = [("light.a", "Kitchen Lamp"), ("light.b", "Kitchen-Lamp"), ("light.c", "Ecobee")]
     assert _parsed_names(names) == ["Kitchen Lamp", "Ecobee", "Kitchen-Lamp"]
-    # The selector of an emoji is not a word
-    names = [("light.a", "Kitchen Lamp"), ("light.b", "❤\ufe0f Kitchen"), ("light.c", "Ecobee")]
-    assert _parsed_names(names) == ["Kitchen Lamp", "Ecobee", "❤\ufe0f Kitchen"]
+    names = [("light.a", "Kitchen Lamp"), ("light.b", "kitchen_lamp"), ("light.c", "Ecobee")]
+    assert _parsed_names(names, light__b=["Lamp"]) == ["Kitchen Lamp", "Ecobee", "kitchen_lamp"]
+    # The selector of an emoji, with or without a space after it, and the joiner of two, are not words
+    for emoji in ("❤\ufe0f ", "❤\ufe0f", "👨\u200d👩 "):
+        names = [("light.a", "Kitchen Lamp"), ("light.b", f"{emoji}Kitchen"), ("light.c", "Ecobee")]
+        assert _parsed_names(names) == ["Kitchen Lamp", "Ecobee", f"{emoji}Kitchen"]
     # The joiner keeps a Persian word whole, so its parts are not known words
-    names = [("light.a", "می خواب"), ("light.b", "می"), ("light.c", "می‌خواب"), ("light.d", "Lamp")]
-    assert _parsed_names(names) == ["می خواب", "می‌خواب", "Lamp", "می"]
+    names = [("light.a", "می خواب"), ("light.b", "می"), ("light.c", "می\u200cخواب"), ("light.d", "Lamp")]
+    assert _parsed_names(names) == ["می خواب", "می\u200cخواب", "Lamp", "می"]
 
 
 def test_parse_hass_names_counts_the_words_of_machine_looking_names():
