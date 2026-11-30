@@ -422,6 +422,8 @@ def _update(event_type, *fields):
         (_update("entity_registry_updated", "icon", "name"), True),
         (_update("device_registry_updated", "area_id"), True),
         (_update("device_registry_updated", "name_by_user"), True),
+        # A device that becomes another's child takes its area
+        (_update("device_registry_updated", "parent_device_id"), True),
         # Fields the names do not come from
         (_update("entity_registry_updated", "icon", "unit_of_measurement"), False),
         (_update("device_registry_updated", "sw_version"), False),
@@ -523,6 +525,34 @@ async def test_ignores_a_proxy_set_in_the_environment(fake_hass, watch, monkeypa
     names = watch()
 
     await until(lambda: names.names == EXPECTED_NAMES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "host", "port"),
+    [
+        ("http://ha", "ha", 80),
+        ("https://ha.example.com", "ha.example.com", 443),
+        ("https://ha.example.com:8123/ha", "ha.example.com", 8123),
+        ("http://[::1]:8123", "::1", 8123),
+    ],
+)
+async def test_connects_to_the_host_and_port_of_the_url(monkeypatch, url, host, port):
+    calls = []
+
+    def recording_connect(*args, **kwargs):
+        calls.append(kwargs)
+        raise OSError("Not connecting")
+
+    monkeypatch.setattr(home_assistant_module, "connect", recording_connect)
+    names = HomeAssistantNames(TOKEN, url)
+    names.start()
+    try:
+        await until(lambda: calls)
+    finally:
+        await names.aclose()
+
+    assert (calls[0]["host"], calls[0]["port"]) == (host, port)
 
 
 @pytest.mark.asyncio

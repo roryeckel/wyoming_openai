@@ -100,7 +100,7 @@ HASS_NAME_EVENTS: dict[str, frozenset[str] | None] = {
             "original_name",
         }
     ),
-    "device_registry_updated": frozenset({"area_id", "name", "name_by_user"}),
+    "device_registry_updated": frozenset({"area_id", "name", "name_by_user", "parent_device_id"}),
     "area_registry_updated": None,
     "floor_registry_updated": None,
     "homeassistant_started": None,
