@@ -532,6 +532,135 @@ def create_enum_parser[E: Enum](enum_class: type[E], case_insensitive: bool = Tr
     return parse_enum
 
 
+def validate_api_key(option: str, key: str | None) -> None:
+    """
+    Reject an API key that cannot be sent in a header: the error of each request that tried would quote the whole key.
+
+    Raises:
+        ValueError: When the key has a line break or a NUL character in it. The key is left out of the message.
+    """
+    if key and any(char in "\0\n\v\f\r" for char in key):
+        raise ValueError(f"{option} must not contain a line break or a NUL character")
+
+
+# The parts of a URL up to its query or fragment, and of its host part, as the HTTP client splits them. urlsplit() is
+# stricter: it rejects a user name or password with a square bracket, for example.
+_URL_PARTS = re.compile(r"(?P<scheme>(?:[a-zA-Z][a-zA-Z0-9+.-]*)?:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
+_HOST_AND_PORT = re.compile(r"(?P<host>\[[^\"<>\s]*\]|[^:\"]*):?(?P<port>.*)")
+
+
+def validate_base_url(option: str, url: str | None) -> None:
+    """
+    Reject a base URL without a valid host and port. Without its scheme, its user name and password are not recognized
+    as such, and after a password with a "/", "?" or "#" in it, the start of that password is taken for the port, which
+    the error of the HTTP client quotes. A start that is a number is a port, which leaves an "@" in the path.
+
+    Raises:
+        ValueError: When the host or port is not valid, or the path has an "@". The URL is left out of the message.
+    """
+    if not url:
+        return
+    parts = _URL_PARTS.match(url)
+    host_and_port = _HOST_AND_PORT.fullmatch(parts["authority"].rpartition("@")[2]) if parts else None
+    try:
+        valid = bool(parts and "@" not in parts["path"] and host_and_port and host_and_port["host"])
+        if host_and_port and host_and_port["port"]:
+            int(host_and_port["port"])
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            f"{option} must be a URL with a valid host and port, such as http://localhost:8000/v1 (a special character "
+            "in a user name or password has to be percent-encoded, and so does an @ in the path)"
+        )
+
+
+def public_url(url: str) -> str:
+    """A configured URL as Wyoming clients and the log see it: without its user name, password, query and fragment."""
+    parts = _URL_PARTS.match(url)
+    if parts is None or ("@" not in parts["authority"] and parts.end() == len(url)):
+        return url
+    return f"{parts['scheme'] or ''}//{parts['authority'].rpartition('@')[2]}{parts['path']}"
+
+
+# What comes before the last @ of a URL's host part, with or without a scheme before it, and a URL up to the next
+# whitespace. The HTTP client percent-encodes the characters "<> in a URL, except for some in the host, which
+# validate_base_url() refuses, so one of them ends it.
+_USERINFO_IN_TEXT = re.compile(r"(?<=//)[^\s/?#\"<>]*@")
+_URL_IN_TEXT = re.compile(r"(?:https?|wss?)://[^\s\"<>]*", re.IGNORECASE)
+_QUERY_OR_FRAGMENT = re.compile(r"([?#]).*")
+
+
+def without_url_credentials(text: str) -> str:
+    """
+    A text with "..." for the user name and password of each URL in it, and for its query and fragment, which can hold
+    a key as well. The time it takes is linear: clients decide on part of what is logged.
+    """
+    text = _USERINFO_IN_TEXT.sub("...@", text)
+    return _URL_IN_TEXT.sub(lambda url: _QUERY_OR_FRAGMENT.sub(r"\1...", url[0], count=1), text)
+
+
+# What the name of a header or a JSON field that holds a credential has in it
+_CREDENTIAL_NAMES = ("authorization", "cookie", "api-key", "api_key", "apikey", "token", "secret", "password")
+
+# How libraries log such a value at DEBUG: websockets logs a header and the path of a request as lines of their own, and
+# a JSON message with its middle left out; httpcore2 logs response headers as a list of tuples of bytes, and a proxy's
+# user name and password as one. The last is h11's error for a header that cannot be sent.
+_HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: )(.*)")
+_HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )(b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?))""")
+_JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")((?:[^"\\\n]|\\.)*+)''')
+_REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
+# websockets leaves out the middle of a long frame, which can be the name of the field that its end is the value of. A
+# continuation frame need not have the name either, and a binary frame is in hex, so nothing of those is left
+_FRAME_END = re.compile(
+    r"^(DEBUG:websockets\.\w+:[<>] (?:TEXT .*?(?=\.\.\.)|(?:BINARY|CONT) )).*?( \[(?:\w+, )?\d+ bytes[\w, ]*\])?$",
+    re.MULTILINE,
+)
+_PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
+_ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
+
+# A shorter key can be part of an ordinary word, or be one, as a placeholder such as "none" is
+_MIN_DISTINCTIVE_KEY_LENGTH = 16
+
+
+def _censor_keys(text: str, keys: list[str], *, whole_words: bool) -> str:
+    # As repr() and JSON show them as well, and the longest first, as one can be the start of another
+    shown = {form for key in keys for form in (key, repr(key)[1:-1], json.dumps(key)[1:-1])}
+    pattern = "|".join(re.escape(form) for form in sorted(shown, key=len, reverse=True))
+    if not pattern:
+        return text
+    return re.sub(rf"(?<!\w)(?:{pattern})(?!\w)" if whole_words else pattern, "...", text)
+
+
+def _censor_named_value(match: re.Match[str]) -> str:
+    if any(name in match[2].lower() for name in _CREDENTIAL_NAMES):
+        return f"{match[1]}{match[2]}{match[3]}..."
+    if match[2].lower() == "location":
+        # A redirect without a host in it, which can repeat the query of the configured URL
+        return match[1] + match[2] + match[3] + _QUERY_OR_FRAGMENT.sub(r"\1...", match[4], count=1)
+    return match[0]
+
+
+def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
+    """
+    A text to log with "..." for each secret in it, and for what has the form of a credential in a library's messages.
+    A library that logs a credential in another form needs a rule of its own here. Like without_url_credentials(), it
+    takes linear time.
+    """
+    keys = [secret for secret in secrets if secret]
+    text = _censor_keys(text, [key for key in keys if len(key) >= _MIN_DISTINCTIVE_KEY_LENGTH], whole_words=False)
+    # Before the URLs: censoring a URL's query takes the end of the header it is in along
+    for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
+        text = pattern.sub(_censor_named_value, text)
+    text = without_url_credentials(text)
+    text = _FRAME_END.sub(r"\1...\2", text)
+    text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
+    for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
+        text = pattern.sub(r"\1...", text)
+    # Last, as a short key can be a word the rules above go by, such as "token"
+    return _censor_keys(text, [key for key in keys if len(key) < _MIN_DISTINCTIVE_KEY_LENGTH], whole_words=True)
+
+
 def create_json_object_parser(option_name: str) -> Callable[[str], dict[str, object]]:
     """
     Create an argparse parser that validates a JSON object string.
