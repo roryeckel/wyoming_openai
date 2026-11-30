@@ -11,11 +11,12 @@ import itertools
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.headers import build_authorization_basic
 
 from .const import (
     HASS_CHANGE_DEBOUNCE_SECONDS,
@@ -34,8 +35,9 @@ _LOGGER = logging.getLogger(__name__)
 # Paths a Home Assistant URL can already end in, such as the REST API URL wyoming-faster-whisper's --hass-api takes
 _HASS_API_PATHS = ("/api/websocket", "/api")
 
-# What ends a URL for without_credentials(). Nothing percent-encodes it, as the HTTP client does for the other URLs
-_ENDS_URL_IN_LOG = re.compile(r"[\s\"<>]")
+# Have to be percent-encoded: nothing does it here, as the HTTP client does in the other URLs, and the log's redaction
+# takes one for the end of a URL
+_NOT_IN_A_URL = re.compile(r"[\s\"<>]")
 
 
 class HomeAssistantError(Exception):
@@ -50,14 +52,14 @@ class HomeAssistantAuthError(HomeAssistantError):
     """
 
 
-def hass_websocket_url(url: str) -> str:
+def _split_hass_url(url: str) -> SplitResult:
     """
-    The websocket API URL of a Home Assistant instance at a URL such as http://homeassistant.local:8123. A URL that
-    already ends in /api or /api/websocket is taken for the same instance.
+    The parts of a Home Assistant URL.
 
     Raises:
-        ValueError: When the URL is not an http or https URL with a valid host and port, or has a character in it that
-            the log's redaction takes for its end. The URL, which can hold a password, is left out of the message.
+        ValueError: When it is not an http or https URL with a valid host and port, or has a character in it that has to
+            be percent-encoded. An @ after the host is one: a password with a "/", "?" or "#" in it can look like a path
+            that ends in one. The URL, which can hold a password, is left out of the message.
     """
     url = url.strip()
     parts = None
@@ -65,30 +67,59 @@ def hass_websocket_url(url: str) -> str:
         validate_base_url("Home Assistant URL", url)
         split = urlsplit(url)
         # Reading the port raises when it is not valid
-        if split.scheme in ("http", "https") and split.hostname and split.port != 0:
+        valid = split.scheme in ("http", "https") and split.hostname and split.port != 0
+        # Basic authentication has no way to send a user name with a colon
+        valid = valid and ":" not in unquote(split.username or "")
+        if valid and "@" not in f"{split.path}{split.query}{split.fragment}":
             parts = split
     except ValueError:
         pass
-    if parts is None or _ENDS_URL_IN_LOG.search(url):
+    if parts is None or _NOT_IN_A_URL.search(url):
         raise ValueError(
             "Home Assistant URL must be an http or https URL with a valid host and port, such as "
             "http://homeassistant.local:8123 (a special character in a user name or password has to be "
-            "percent-encoded, and so does an @ in the path)"
+            "percent-encoded, and so does an @ after the host)"
         )
+    return parts
+
+
+def hass_websocket_url(url: str) -> str:
+    """
+    The websocket API URL of a Home Assistant instance at a URL such as http://homeassistant.local:8123, without its
+    user name and password. A URL that already ends in /api or /api/websocket is taken for the same instance.
+
+    Raises:
+        ValueError: When the URL is not valid, as _split_hass_url() says.
+    """
+    parts = _split_hass_url(url)
     scheme = "wss" if parts.scheme == "https" else "ws"
     path = parts.path.rstrip("/")
     for api_path in _HASS_API_PATHS:
         if path.endswith(api_path):
             path = path.removesuffix(api_path)
             break
-    return urlunsplit((scheme, parts.netloc, f"{path}/api/websocket", "", ""))
+    return urlunsplit((scheme, parts.netloc.rpartition("@")[2], f"{path}/api/websocket", "", ""))
+
+
+def hass_basic_auth(url: str) -> str | None:
+    """
+    The Authorization header for the user name and password in a Home Assistant URL, as for a reverse proxy in front of
+    it, or None without them. websockets would send those of its own URL without decoding them.
+
+    Raises:
+        ValueError: When the URL is not valid, as _split_hass_url() says.
+    """
+    parts = _split_hass_url(url)
+    if parts.username is None:
+        return None
+    return build_authorization_basic(unquote(parts.username), unquote(parts.password or ""))
 
 
 def parse_hass_names(
     exposed_ids: Iterable[str],
     states: Iterable[dict[str, Any]],
     entity_entries: dict[str, Any],
-    devices: Iterable[dict[str, Any]],
+    devices: Collection[dict[str, Any]],
     areas: Iterable[dict[str, Any]],
     floors: Iterable[dict[str, Any]],
 ) -> tuple[NameGroup, ...]:
@@ -108,6 +139,10 @@ def parse_hass_names(
     friendly_names = {state["entity_id"]: state["attributes"].get("friendly_name") for state in states}
     unavailable_ids = {state["entity_id"] for state in states if state.get("state") == "unavailable"}
     device_areas = {device["id"]: device.get("area_id") for device in devices}
+    # A child device, which Home Assistant 2026.9 added, without an area of its own is in its parent's
+    for device in devices:
+        if not device_areas[device["id"]] and (parent_id := device.get("parent_device_id")):
+            device_areas[device["id"]] = device_areas.get(parent_id)
 
     used_area_ids: set[str] = set()
     priority_entities: dict[str, list[NameGroup]] = {}  # By domain, in the order of the entity ids
@@ -195,10 +230,11 @@ class HomeAssistantNames:
     ) -> None:
         """
         Raises:
-            ValueError: When hass_websocket_url() does not take the URL.
+            ValueError: When the URL is not valid, as _split_hass_url() says.
         """
         self._token = token
         self.websocket_url = hass_websocket_url(url)
+        self._basic_auth = hass_basic_auth(url)
         self._request_timeout = request_timeout
         self._retry_seconds = retry_seconds
         self._debounce_seconds = debounce_seconds
@@ -226,6 +262,7 @@ class HomeAssistantNames:
                 await task
 
     async def _run(self) -> None:
+        target = urlsplit(self.websocket_url)
         failing = False
         while True:
             try:
@@ -234,6 +271,11 @@ class HomeAssistantNames:
                     max_size=None,
                     open_timeout=self._request_timeout,
                     close_timeout=HASS_CLOSE_TIMEOUT,
+                    additional_headers={"Authorization": self._basic_auth} if self._basic_auth else None,
+                    # Given the host and port, websockets refuses a redirect to another server, which would get the
+                    # header and the access token
+                    host=target.hostname,
+                    port=target.port or (443 if target.scheme == "wss" else 80),
                     # Home Assistant is usually on the local network: a proxy set in the environment for the STT and TTS
                     # APIs would get the access token, or fail to reach Home Assistant at all
                     proxy=None,
