@@ -10,7 +10,7 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: http://localai:8080/v1
-      STT_MODELS: "whisper-base"
+      STT_MODELS: "whisper-small-q5_1"
       STT_BACKEND: "LOCALAI"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
@@ -26,17 +26,19 @@ services:
 
   localai:
     container_name: localai
-    image: localai/localai:latest-gpu-nvidia-cuda12
+    image: localai/localai:latest-gpu-nvidia-cuda-12
+    init: true
     restart: unless-stopped
     ports:
       - "8080:8080"
-    environment:
-      - DEBUG=true
-      - MODELS_PATH=/models
-      - GO_TAGS=tts
+    # The four volumes of LocalAI's own compose file. /backends holds the backends that come with the models, about
+    # 2 GB, built for this kind of image: to move to another (CPU, AMD, ...), or to refresh them, see the README. /data
+    # also keeps the audio of every reply LocalAI speaks, in /data/generated.
     volumes:
       - localai-models:/models
-      - localai-config:/config
+      - localai-config:/configuration
+      - localai-backends:/backends
+      - localai-data:/data
     deploy:
       resources:
         reservations:
@@ -50,45 +52,50 @@ services:
       retries: 5
       start_period: 60s
 
-  # Initialize LocalAI with required models
+  # Installs the models, which bring their backends with them, following each install job to its end. A failed install
+  # doesn't stop the others, but fails this container: `docker compose -f docker-compose.localai.yml logs init-localai`
+  # says which. It runs on every `up`, which also sets the models' settings back to the gallery's.
   init-localai:
     container_name: init-localai
     image: alpine:latest
     restart: "no"
     environment:
       LOCALAI_URL: http://localai:8080
-      WHISPER_MODEL: "whisper-base"
+      WHISPER_MODEL: "whisper-small-q5_1"
       PIPER_VOICES: "voice-en-us-kathleen-low voice-en-us-amy-low voice-en-us-danny-low voice-en-us-lessac-low voice-en-us-lessac-medium voice-en-us-libritts-high voice-en-us-ryan-high voice-en-us-ryan-low voice-en-us-ryan-medium"
-    volumes:
-      - localai-models:/models
-    command: >
-      /bin/sh -c '
-        apk add --no-cache curl
-        
-        # Wait for LocalAI to be ready
-        until curl -sf $$LOCALAI_URL/readyz > /dev/null; do
-          echo "Waiting for LocalAI..."
-          sleep 10
+    command:
+      - /bin/sh
+      - -c
+      - |
+        apk add --no-cache curl jq > /dev/null || { echo "could not install curl and jq"; exit 1; }
+        # install <model>: start the install and follow its job to the end
+        install() {
+          echo "Installing $$1..."
+          id=$$(curl -sf --max-time 60 "$$LOCALAI_URL/models/apply" -H "Content-Type: application/json" \
+            -d "{\"id\": \"$$1\"}" | jq -r '.id // .uuid // empty')
+          [ -n "$$id" ] || { echo "$$1: LocalAI did not start installing it"; return 1; }
+          processed=false
+          lost=0
+          for attempt in $$(seq 720); do
+            # A LocalAI that restarted no longer knows the job
+            if job=$$(curl -sf --max-time 30 "$$LOCALAI_URL/models/jobs/$$id"); then lost=0; else lost=$$((lost + 1)); fi
+            [ "$$lost" -lt 12 ] || { echo "$$1: LocalAI lost its install job"; return 1; }
+            processed=$$(echo "$$job" | jq -r '.processed')
+            [ "$$processed" = true ] && break
+            sleep 5
+          done
+          error=$$(echo "$$job" | jq -r 'if .cancelled then "cancelled" else .error // empty end')
+          [ "$$processed" = true ] && [ -z "$$error" ] || { echo "$$1: $${error:-not installed in an hour}"; return 1; }
+        }
+        failed=""
+        for model in $$WHISPER_MODEL $$PIPER_VOICES; do install "$$model" || failed="$$failed $$model"; done
+        listed=$$(curl -sf --max-time 60 "$$LOCALAI_URL/v1/models" | jq -r '.data[].id')
+        for model in $$WHISPER_MODEL $$PIPER_VOICES; do
+          case " $$failed " in *" $$model "*) continue ;; esac
+          echo "$$listed" | grep -qix "$${model##*@}" || { echo "$$model: LocalAI does not list it"; failed="$$failed $$model"; }
         done
-        
-        # Install whisper model
-        echo "Installing $$WHISPER_MODEL..."
-        curl -sf "$$LOCALAI_URL/models/apply" \
-          -H "Content-Type: application/json" \
-          -d "{\"id\": \"localai@$$WHISPER_MODEL\"}"
-        
-        # Install piper voices
-        echo "Installing piper voices: $$PIPER_VOICES"
-        for voice in $$PIPER_VOICES; do
-          echo "Installing $$voice..."
-          curl -sf "$$LOCALAI_URL/models/apply" \
-            -H "Content-Type: application/json" \
-            -d "{\"id\": \"localai@$$voice\"}"
-          sleep 2
-        done
-        
+        [ -z "$$failed" ] || { echo "Not installed:$$failed"; exit 1; }
         echo "LocalAI initialization complete"
-      '
     depends_on:
       localai:
         condition: service_healthy
@@ -96,3 +103,5 @@ services:
 volumes:
   localai-models:
   localai-config:
+  localai-backends:
+  localai-data:

@@ -2,7 +2,7 @@ import logging
 import os
 import sys
 from logging.handlers import RotatingFileHandler
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from conftest import WYOMING_CONFIG_ENV_PREFIXES
@@ -1394,7 +1394,10 @@ async def test_main_passes_default_log_rotation_options(monkeypatch):
     await _run_main_and_capture_handler_kwargs(monkeypatch)
 
     assert calls == [
-        (("INFO", None), {"max_bytes": DEFAULT_LOG_MAX_BYTES, "backup_count": DEFAULT_LOG_BACKUP_COUNT})
+        (
+            ("INFO", None),
+            {"max_bytes": DEFAULT_LOG_MAX_BYTES, "backup_count": DEFAULT_LOG_BACKUP_COUNT, "secrets": ANY},
+        )
     ]
 
 
@@ -1409,7 +1412,7 @@ async def test_main_reads_log_rotation_from_env(monkeypatch, tmp_path):
 
     await _run_main_and_capture_handler_kwargs(monkeypatch)
 
-    assert calls == [(("INFO", str(log_path)), {"max_bytes": 4096, "backup_count": 2})]
+    assert calls == [(("INFO", str(log_path)), {"max_bytes": 4096, "backup_count": 2, "secrets": ANY})]
 
 
 @pytest.mark.asyncio
@@ -1430,7 +1433,7 @@ async def test_main_cli_log_rotation_overrides_env(monkeypatch, tmp_path):
         "3",
     )
 
-    assert calls == [(("INFO", str(log_path)), {"max_bytes": 2048, "backup_count": 3})]
+    assert calls == [(("INFO", str(log_path)), {"max_bytes": 2048, "backup_count": 3, "secrets": ANY})]
 
 
 @pytest.mark.asyncio
