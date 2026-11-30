@@ -42,6 +42,7 @@ _NOT_IN_A_URL = re.compile(r"[\s\"<>]")
 
 
 _JOINERS = "\u200c\u200d"  # Zero-width non-joiner and joiner, inside words of Persian and of Indian scripts
+_VARIATION_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE10)))
 # Symbols nobody says in a name
 _MACHINE_SYMBOL = re.compile(r"[_{}|<>\\]")
 # A model code: a word of capitals, digits and hyphens with 2 capitals and 3 digits or more in it
@@ -227,12 +228,14 @@ def _group_words(group: NameGroup) -> set[str]:
     for name in group:
         text = unicodedata.normalize("NFC", name).casefold()
         parts = "".join(_word_character(character) for character in text).split()
-        # Not an emoji's variation selector, which is a mark too
         words.update(part for part in parts if any(character.isalnum() for character in part))
     return words
 
 
 def _word_character(character: str) -> str:
+    # A variation selector, as emoji have, is a mark too
+    if character in _VARIATION_SELECTORS:
+        return " "
     in_word = character.isalnum() or character in _JOINERS or unicodedata.category(character).startswith("M")
     return character if in_word else " "
 
