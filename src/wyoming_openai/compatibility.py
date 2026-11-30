@@ -21,6 +21,7 @@ from .const import (
     OPENAI_SPEECH_TTS_VOICES,
     __version__,
 )
+from .utilities import public_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -746,7 +747,7 @@ class CustomAsyncOpenAI(AsyncOpenAI):
 
             model_voice_pairs.extend((model_name, voice_name) for voice_name in tts_voices)
 
-        return _create_tts_voice_models(model_voice_pairs, str(self.base_url), languages)
+        return _create_tts_voice_models(model_voice_pairs, public_url(str(self.base_url)), languages)
 
     _OPENAI_HOSTNAME = urlparse(DEFAULT_OPENAI_BASE_URL).hostname
 

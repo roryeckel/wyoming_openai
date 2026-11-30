@@ -1,7 +1,11 @@
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
+import sys
+import traceback
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from functools import partial
 from logging.handlers import RotatingFileHandler
@@ -39,10 +43,14 @@ from .utilities import (
     parse_non_negative_int,
     parse_positive_int,
     parse_voice_labels,
+    public_url,
+    validate_api_key,
+    validate_base_url,
     validate_realtime_stt_extra_body,
     validate_realtime_tts_extra_body,
     validate_stt_extra_body,
     validate_tts_extra_body,
+    without_credentials,
 )
 
 
@@ -63,31 +71,67 @@ def _prune_stale_log_backups(log_file, backup_count):
         next_index += 1
 
 
+class _CredentialFreeFormatter(logging.Formatter):
+    """
+    The default log format, without credentials in a message or a traceback. At INFO httpx2 logs the URL of each
+    request, and a failed one's error quotes it. At DEBUG websockets logs the headers of a request, with the API key.
+    """
+
+    def __init__(self, secrets: Iterable[str | None]):
+        super().__init__(logging.BASIC_FORMAT)
+        self._secrets = tuple(secrets)
+
+    def format(self, record):
+        return without_credentials(super().format(record), self._secrets)
+
+
+def _censored[HandlerT: logging.Handler](handler: HandlerT, secrets: Iterable[str | None]) -> HandlerT:
+    """Keep credentials out of what a handler logs, and of what it prints when it cannot log."""
+
+    def handle_error(record: logging.LogRecord) -> None:
+        # What logging.Handler.handleError() prints, censored: that one writes to sys.stderr itself, which every thread
+        # shares. The arguments of the message are left out, as the repr() of an error can quote a key
+        if not logging.raiseExceptions or not sys.stderr:
+            return
+        parts = ["--- Logging error ---\n", *traceback.format_exception(sys.exception())]
+        parts += ["Call stack:\n", *traceback.format_stack(), f"Message: {record.msg!r}\n"]
+        with contextlib.suppress(OSError):
+            sys.stderr.write(without_credentials("".join(parts), secrets))
+
+    handler.handleError = handle_error
+    handler.setFormatter(_CredentialFreeFormatter(secrets))
+    return handler
+
+
 def configure_logging(
     level,
     log_file=None,
     max_bytes=DEFAULT_LOG_MAX_BYTES,
     backup_count=DEFAULT_LOG_BACKUP_COUNT,
+    secrets=(),
 ):
-    """Configure logging based on a string level, optionally also logging to a size-rotated file."""
+    """
+    Configure logging based on a string level, optionally also logging to a size-rotated file. The secrets, and what
+    looks like a credential, are censored at every level, so libraries can log at DEBUG as well.
+    """
     numeric_level = getattr(logging, level.upper(), None)
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
 
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    secrets = tuple(secrets)
+    handlers: list[logging.Handler] = [_censored(logging.StreamHandler(), secrets)]
     if log_file:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
         # RotatingFileHandler only manages the backups within its own count, so lower a leftover larger count here
         if max_bytes > 0:
             _prune_stale_log_backups(log_file, backup_count)
-        handlers.append(
-            RotatingFileHandler(
-                log_file,
-                maxBytes=max_bytes,
-                backupCount=backup_count,
-                encoding="utf-8",
-            )
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
         )
+        handlers.append(_censored(file_handler, secrets))
 
     logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
 
@@ -148,6 +192,7 @@ async def main():
     # STT configuration
     parser.add_argument(
         "--stt-openai-key",
+        type=str.strip,  # A secret file ends in a newline, for example, which cannot be sent in a header
         required=False,
         default=os.getenv("STT_OPENAI_KEY", None),
         help="OpenAI API key for speech-to-text",
@@ -225,6 +270,7 @@ async def main():
     # TTS configuration
     parser.add_argument(
         "--tts-openai-key",
+        type=str.strip,
         required=False,
         default=os.getenv("TTS_OPENAI_KEY", None),
         help="OpenAI API key for text-to-speech",
@@ -344,11 +390,15 @@ async def main():
 
     try:
         if stt_requested:
+            validate_api_key("--stt-openai-key", args.stt_openai_key)
+            validate_base_url("--stt-openai-url", args.stt_openai_url)
             validate_stt_extra_body(args.stt_extra_body)
             validate_realtime_stt_extra_body(args.stt_realtime_extra_body)
         if tts_requested and args.tts_voices:
             validate_tts_extra_body(args.tts_extra_body)
         if tts_requested:
+            validate_api_key("--tts-openai-key", args.tts_openai_key)
+            validate_base_url("--tts-openai-url", args.tts_openai_url)
             # Checked even without Realtime models, so a misplaced body is reported instead of ignored
             validate_realtime_tts_extra_body(args.tts_realtime_extra_body)
     except ValueError as exc:
@@ -359,6 +409,7 @@ async def main():
         args.log_file,
         max_bytes=args.log_max_bytes,
         backup_count=args.log_backup_count,
+        secrets=[args.stt_openai_key, args.tts_openai_key],
     )
     _logger = logging.getLogger(__name__)
 
@@ -431,7 +482,7 @@ async def main():
                 _logger.warning(
                     "TTS Realtime models are written for the official OpenAI Realtime API; "
                     "%s (%s backend) must implement /v1/realtime the same way for %s to work",
-                    args.tts_openai_url,
+                    public_url(args.tts_openai_url),
                     tts_client.backend,
                     args.tts_realtime_models,
                 )
@@ -450,7 +501,7 @@ async def main():
             create_asr_programs(
                 args.stt_models,
                 args.stt_streaming_models,
-                args.stt_openai_url,
+                public_url(args.stt_openai_url),
                 args.languages,
                 stt_realtime_models=args.stt_realtime_models,
             )
@@ -467,7 +518,7 @@ async def main():
                     tts_models,
                     args.tts_streaming_models,
                     args.tts_voices,
-                    args.tts_openai_url,
+                    public_url(args.tts_openai_url),
                     args.languages,
                     openai_realtime_models=openai_realtime_tts_models,
                     official_openai=tts_client is not None and tts_client.is_official_openai,
@@ -617,4 +668,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except Exception:
+        # Logged rather than left to the interpreter, which would print the credentials of a URL in the error
+        logging.getLogger(__name__).critical("Wyoming OpenAI stopped on an error", exc_info=True)
+        sys.exit(1)
