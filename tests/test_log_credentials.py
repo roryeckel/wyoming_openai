@@ -410,9 +410,11 @@ def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
         ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
         ("< Location: /v1/realtime/z?api-key=x&model=m", "< Location: /v1/realtime/z?..."),
         (
-            """DEBUG:websockets.client:< CONT 'a...token' [text, 99 bytes, continued]\nnext...line""",
-            """DEBUG:websockets.client:< CONT 'a... [text, 99 bytes, continued]\nnext...line""",
+            """DEBUG:websockets.client:< CONT 'a token' [text, 7 bytes, continued]\nnext...line""",
+            "DEBUG:websockets.client:< CONT ... [text, 7 bytes, continued]\nnext...line",
         ),
+        ("DEBUG:websockets.client:> BINARY 7b 7d [2 bytes]", "DEBUG:websockets.client:> BINARY ... [2 bytes]"),
+        ("DEBUG:websockets.client:< TEXT '{}' [2 bytes]", "DEBUG:websockets.client:< TEXT '{}' [2 bytes]"),
         ("< Location: //user:pw@host/z?x=1", "< Location: //...@host/z?..."),
         ("[(b'Location', b'//user:pw@host/z'), (b'x', b'y')]", "[(b'Location', b'//...@host/z'), (b'x', b'y')]"),
         ("< Location: /v1/realtime/z", "< Location: /v1/realtime/z"),
@@ -473,10 +475,11 @@ async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypa
         f"http:/user:{SECRET}@127.0.0.1:1/v1",
         f" http://user:{SECRET}@127.0.0.1:1/v1",
         f"http://user:{SECRET}@/v1",
-        # The log's redaction would take the URL to end at the quote or angle bracket
+        # The log's redaction would take the URL to end at the quote, angle bracket or space
         f'http://host"/v1?api-key={SECRET}',
         f'http://[::1%"]/v1?api-key={SECRET}',
         f"http://[::1%<eth0>]/v1?api-key={SECRET}",
+        f"http://[::1%a b]/v1?api-key={SECRET}#x",
     ],
 )
 async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monkeypatch, capsys, service, url):

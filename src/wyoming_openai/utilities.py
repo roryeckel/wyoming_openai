@@ -411,7 +411,7 @@ def validate_api_key(option: str, key: str | None) -> None:
 # The parts of a URL up to its query or fragment, and of its host part, as the HTTP client splits them. urlsplit() is
 # stricter: it rejects a user name or password with a square bracket, for example.
 _URL_PARTS = re.compile(r"(?P<scheme>(?:[a-zA-Z][a-zA-Z0-9+.-]*)?:)?//(?P<authority>[^/?#]*)(?P<path>[^?#]*)")
-_HOST_AND_PORT = re.compile(r"(?P<host>\[[^\"<>]*\]|[^:\"]*):?(?P<port>.*)")
+_HOST_AND_PORT = re.compile(r"(?P<host>\[[^\"<>\s]*\]|[^:\"]*):?(?P<port>.*)")
 
 
 def validate_base_url(option: str, url: str | None) -> None:
@@ -475,9 +475,11 @@ _HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: )(.*)")
 _HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )(b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?))""")
 _JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")((?:[^"\\\n]|\\.)*+)''')
 _REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
-# websockets leaves out the middle of a long frame, which can be the name of the field that its end is the value of
-_SHORTENED_FRAME = re.compile(
-    r"^(DEBUG:websockets\.\w+:[<>] (?:TEXT|BINARY|CONT) .*?)\.\.\..*?( \[(?:\w+, )?\d+ bytes[\w, ]*\])?$", re.MULTILINE
+# websockets leaves out the middle of a long frame, which can be the name of the field that its end is the value of. A
+# continuation frame need not have the name either, and a binary frame is in hex, so nothing of those is left
+_FRAME_END = re.compile(
+    r"^(DEBUG:websockets\.\w+:[<>] (?:TEXT .*?(?=\.\.\.)|(?:BINARY|CONT) )).*?( \[(?:\w+, )?\d+ bytes[\w, ]*\])?$",
+    re.MULTILINE,
 )
 _PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
 _ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
@@ -516,7 +518,7 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
         text = pattern.sub(_censor_named_value, text)
     text = without_url_credentials(text)
-    text = _SHORTENED_FRAME.sub(r"\1...\2", text)
+    text = _FRAME_END.sub(r"\1...\2", text)
     text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
     for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
         text = pattern.sub(r"\1...", text)
