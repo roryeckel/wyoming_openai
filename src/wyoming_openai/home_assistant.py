@@ -10,6 +10,7 @@ import contextlib
 import itertools
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -26,12 +27,15 @@ from .const import (
     HASS_REQUEST_TIMEOUT,
     HASS_RETRY_SECONDS,
 )
-from .utilities import NameGroup, clean_name
+from .utilities import NameGroup, clean_name, validate_base_url
 
 _LOGGER = logging.getLogger(__name__)
 
 # Paths a Home Assistant URL can already end in, such as the REST API URL wyoming-faster-whisper's --hass-api takes
 _HASS_API_PATHS = ("/api/websocket", "/api")
+
+# What ends a URL for without_credentials(). Nothing percent-encodes it, as the HTTP client does for the other URLs
+_ENDS_URL_IN_LOG = re.compile(r"[\s\"<>]")
 
 
 class HomeAssistantError(Exception):
@@ -52,12 +56,24 @@ def hass_websocket_url(url: str) -> str:
     already ends in /api or /api/websocket is taken for the same instance.
 
     Raises:
-        ValueError: When the URL is not an http or https URL with a host.
+        ValueError: When the URL is not an http or https URL with a valid host and port, or has a character in it that
+            the log's redaction takes for its end. The URL, which can hold a password, is left out of the message.
     """
-    parts = urlsplit(url.strip())
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    url = url.strip()
+    parts = None
+    try:
+        validate_base_url("Home Assistant URL", url)
+        split = urlsplit(url)
+        # Reading the port raises when it is not valid
+        if split.scheme in ("http", "https") and split.hostname and split.port != 0:
+            parts = split
+    except ValueError:
+        pass
+    if parts is None or _ENDS_URL_IN_LOG.search(url):
         raise ValueError(
-            f"Home Assistant URL must be an http or https URL such as http://homeassistant.local:8123, got '{url}'"
+            "Home Assistant URL must be an http or https URL with a valid host and port, such as "
+            "http://homeassistant.local:8123 (a special character in a user name or password has to be "
+            "percent-encoded, and so does an @ in the path)"
         )
     scheme = "wss" if parts.scheme == "https" else "ws"
     path = parts.path.rstrip("/")
@@ -179,7 +195,7 @@ class HomeAssistantNames:
     ) -> None:
         """
         Raises:
-            ValueError: When the URL is not an http or https URL with a host.
+            ValueError: When hass_websocket_url() does not take the URL.
         """
         self._token = token
         self.websocket_url = hass_websocket_url(url)

@@ -1,6 +1,7 @@
 """Tests that a credential in the configuration does not reach the log, what the server prints, or Wyoming clients."""
 
 import asyncio
+import base64
 import contextlib
 import http.server
 import json
@@ -22,6 +23,7 @@ from websockets.asyncio.server import serve
 
 import wyoming_openai.__main__ as main_module
 from wyoming_openai.compatibility import CustomAsyncOpenAI
+from wyoming_openai.home_assistant import HomeAssistantNames
 from wyoming_openai.utilities import public_url, validate_base_url, without_credentials, without_url_credentials
 
 SECRET = "fakesecret"
@@ -525,6 +527,61 @@ async def test_main_ignores_the_key_and_url_of_a_service_that_is_not_requested(m
         await main_module.main()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", [FAKE_TOKEN, "short"])
+async def test_debug_log_leaves_out_the_home_assistant_token_and_password(tmp_path, token):
+    """Both as main() configures logging, for a login that Home Assistant rejects with the token in its reply."""
+    received = []
+
+    async def reject(websocket):
+        await websocket.send(json.dumps({"type": "auth_required"}))
+        received.append((json.loads(await websocket.recv()), websocket.request.headers["Authorization"]))
+        await websocket.send(json.dumps({"type": "auth_invalid", "message": f"Not a token: {token}"}))
+
+    log_path = tmp_path / "wyoming_openai.log"
+    async with serve(reject, "127.0.0.1", 0) as server:
+        with _configured_logging("DEBUG", log_path, secrets=[None, None, token]):
+            names = HomeAssistantNames(token, f"http://user:{SECRET}@127.0.0.1:{_listening_port(server)}")
+            names.start()
+            async with asyncio.timeout(5):
+                while "Not connecting to Home Assistant" not in (log := _log_text(log_path)):
+                    await asyncio.sleep(0.01)
+            await names.aclose()
+
+    basic = base64.b64encode(f"user:{SECRET}".encode()).decode()
+    assert received == [({"type": "auth", "access_token": token}, f"Basic {basic}")]
+    assert "rejected the access token: Not a token: ..." in log
+    assert "> TEXT" in log
+    for leaked in (token, FAKE_TOKEN_START, FAKE_TOKEN_END, SECRET, basic):
+        assert leaked not in log
+
+
+@pytest.mark.asyncio
+async def test_main_has_the_log_leave_out_the_home_assistant_token(monkeypatch):
+    configure_logging = Mock(side_effect=RuntimeError("past the checks"))
+    monkeypatch.setattr(main_module, "configure_logging", configure_logging)
+    monkeypatch.setenv("STT_HASS_TOKEN", f"{SECRET}\n")
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "m", "--stt-hass-url", "http://ha:8123"])
+
+    with pytest.raises(RuntimeError, match="past the checks"):
+        await main_module.main()
+
+    # Without the line break a secret file ends in
+    assert SECRET in configure_logging.call_args.kwargs["secrets"]
+
+
+@pytest.mark.asyncio
+async def test_main_refuses_a_home_assistant_url_without_printing_it(monkeypatch, capsys):
+    url = f"http://user:{SECRET}/x@ha:8123"
+
+    printed = await _refusal(
+        monkeypatch, capsys, "--stt-models", "m", "--stt-hass-token", "token", "--stt-hass-url", url
+    )
+
+    assert "Home Assistant URL must be an http or https URL with a valid host and port" in printed
+    assert SECRET not in printed
+
+
 def test_server_exits_as_before_when_it_refuses_its_arguments(tmp_path):
     returncode, printed, _ = _run_server(tmp_path / "wyoming_openai.log", "--tts-concurrent-requests", "-1")
 
@@ -556,7 +613,8 @@ async def test_main_passes_keys_without_the_whitespace_around_them(monkeypatch):
     with pytest.raises(SystemExit):
         await main_module.main()
 
-    assert keys == secrets == [SECRET, f"{SECRET}2"]
+    assert keys == [SECRET, f"{SECRET}2"]
+    assert secrets == [*keys, None]  # No Home Assistant token
 
 
 def test_configure_logging_formats_every_handler_without_url_credentials(tmp_path, monkeypatch):
