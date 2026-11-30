@@ -174,7 +174,8 @@ def test_without_url_credentials(text, expected):
     "piece",
     ["http://", "://", "http://a", "http:/", "?", "@", "http://@", "http://#", "//", "//a"]
     + ["> GET /", "> token", "> token: x", "(b'token", "(b'token', b'", "(b'token', b\\", '"token', '"token": "']
-    + ['"a":', "auth=(b", "Illegal header value b", "token"],
+    + ['"a":', "auth=(b", "Illegal header value b", "token"]
+    + ["DEBUG:websockets.client:> TEXT ", " [1 bytes", "... [1 bytes"],
 )
 def test_without_credentials_takes_linear_time(piece):
     """A client decides on part of what is logged, so a message it makes long must not block the server."""
@@ -286,7 +287,25 @@ async def test_debug_log_leaves_out_a_websocket_frame_with_a_token(tmp_path):
         log = _log_text(log_path)
 
     assert received == [{"type": "auth", "access_token": FAKE_TOKEN}]
-    assert """DEBUG:websockets.client:> TEXT '{"type": "auth", "access_token": "..."}' [""" in log
+    assert """DEBUG:websockets.client:> TEXT '{"type": "auth", "access_token": "... [""" in log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encode", [str, str.encode])
+async def test_debug_log_leaves_out_a_token_at_the_end_of_a_long_websocket_frame(tmp_path, encode):
+    """websockets leaves out the middle of a long frame, and with it the name of the field the token is in."""
+    message = json.dumps({"type": "session.updated", "x": "y" * 200, "client_secret": "fakeend"})
+    log_path = tmp_path / "wyoming_openai.log"
+    with _configured_logging("DEBUG", log_path):
+        async with serve(lambda connection: connection.send(encode(message)), "127.0.0.1", 0) as server:
+            async with connect(f"ws://127.0.0.1:{_listening_port(server)}", proxy=None) as connection:
+                await connection.recv()
+        log = _log_text(log_path)
+
+    frame = next(line for line in log.splitlines() if re.match("DEBUG:websockets.client:< (TEXT|BINARY)", line))
+    assert frame.endswith(f"... [{len(message)} bytes]")
+    for leaked in ("fakeend", b"fakeend".hex(" ")):
+        assert leaked not in log
     assert [line for line in log.splitlines() if FAKE_TOKEN_START in line or FAKE_TOKEN_END in line] == []
 
 
@@ -390,6 +409,10 @@ def test_debug_log_leaves_out_a_configured_key_wherever_it_is(tmp_path):
         ("> X-Goog-Api-Key: x", "> X-Goog-Api-Key: ..."),
         ("> Sec-WebSocket-Version: 13", "> Sec-WebSocket-Version: 13"),
         ("< Location: /v1/realtime/z?api-key=x&model=m", "< Location: /v1/realtime/z?..."),
+        (
+            """DEBUG:websockets.client:< CONT 'a...token' [text, 99 bytes, continued]\nnext...line""",
+            """DEBUG:websockets.client:< CONT 'a... [text, 99 bytes, continued]\nnext...line""",
+        ),
         ("< Location: //user:pw@host/z?x=1", "< Location: //...@host/z?..."),
         ("[(b'Location', b'//user:pw@host/z'), (b'x', b'y')]", "[(b'Location', b'//...@host/z'), (b'x', b'y')]"),
         ("< Location: /v1/realtime/z", "< Location: /v1/realtime/z"),
@@ -443,6 +466,8 @@ async def test_main_refuses_a_key_with_a_line_break_without_printing_it(monkeypa
         f"http://user:{SECRET}#x@127.0.0.1:1/v1",
         f"http://user:{SECRET}/x@127.0.0.1:1/v1",
         f"http://user:{SECRET}?x@127.0.0.1:1/v1",
+        f"http://user:12/{SECRET}@127.0.0.1:1/v1",
+        f"http://{SECRET}/x@127.0.0.1:1/v1",
         # No host, so the user name and password are not recognized
         f"user:{SECRET}@127.0.0.1:1/v1",
         f"http:/user:{SECRET}@127.0.0.1:1/v1",
@@ -473,6 +498,7 @@ async def test_main_refuses_a_url_without_a_valid_host_without_printing_it(monke
         "http://[::1]:8000/v1",
         "http://[fe80::1%25eth0]:8000/v1",
         "http://host:/v1",
+        "http://host:80/%40scope/v1",
         "//host/v1",
         "",
         None,

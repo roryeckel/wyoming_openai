@@ -418,17 +418,17 @@ def validate_base_url(option: str, url: str | None) -> None:
     """
     Reject a base URL without a valid host and port. Without its scheme, its user name and password are not recognized
     as such, and after a password with a "/", "?" or "#" in it, the start of that password is taken for the port, which
-    the error of the HTTP client quotes.
+    the error of the HTTP client quotes. A start that is a number is a port, which leaves an "@" in the path.
 
     Raises:
-        ValueError: When the host or port is not valid. The URL is left out of the message.
+        ValueError: When the host or port is not valid, or the path has an "@". The URL is left out of the message.
     """
     if not url:
         return
     parts = _URL_PARTS.match(url)
     host_and_port = _HOST_AND_PORT.fullmatch(parts["authority"].rpartition("@")[2]) if parts else None
     try:
-        valid = bool(host_and_port and host_and_port["host"])
+        valid = bool(parts and "@" not in parts["path"] and host_and_port and host_and_port["host"])
         if host_and_port and host_and_port["port"]:
             int(host_and_port["port"])
     except ValueError:
@@ -436,7 +436,7 @@ def validate_base_url(option: str, url: str | None) -> None:
     if not valid:
         raise ValueError(
             f"{option} must be a URL with a valid host and port, such as http://localhost:8000/v1 (a special character "
-            "in a user name or password has to be percent-encoded)"
+            "in a user name or password has to be percent-encoded, and so does an @ in the path)"
         )
 
 
@@ -475,6 +475,10 @@ _HEADER_LINE = re.compile(r"([<>] )([\w-]++)(: )(.*)")
 _HEADER_TUPLE = re.compile(r"""(\(b')([\w-]++)(', )(b(?:'(?:[^'\\\n]|\\.)*+'?|"(?:[^"\\\n]|\\.)*+"?))""")
 _JSON_FIELD = re.compile(r'''(")([\w-]++)("\s*+:\s*+")((?:[^"\\\n]|\\.)*+)''')
 _REQUEST_LINE_QUERY = re.compile(r"([<>] GET [^\s?]*+)\?\S*")
+# websockets leaves out the middle of a long frame, which can be the name of the field that its end is the value of
+_SHORTENED_FRAME = re.compile(
+    r"^(DEBUG:websockets\.\w+:[<>] (?:TEXT|BINARY|CONT) .*?)\.\.\..*?( \[(?:\w+, )?\d+ bytes[\w, ]*\])?$", re.MULTILINE
+)
 _PROXY_AUTH = re.compile(r"(\bauth=)\(b.*")
 _ILLEGAL_HEADER = re.compile(r"(Illegal header value )b.*")
 
@@ -512,6 +516,7 @@ def without_credentials(text: str, secrets: Iterable[str | None] = ()) -> str:
     for pattern in (_HEADER_LINE, _HEADER_TUPLE, _JSON_FIELD):
         text = pattern.sub(_censor_named_value, text)
     text = without_url_credentials(text)
+    text = _SHORTENED_FRAME.sub(r"\1...\2", text)
     text = _REQUEST_LINE_QUERY.sub(r"\1?...", text)
     for pattern in (_PROXY_AUTH, _ILLEGAL_HEADER):
         text = pattern.sub(r"\1...", text)
