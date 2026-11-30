@@ -217,8 +217,8 @@ GPU. A case of the OpenAI or provider lane needs its own proxy recreated the sam
 WYOMING_OPENAI_IMAGE=wyoming_openai:live-main docker compose -f tests/ha_e2e/live/docker-compose.yml up -d --wait --no-deps --force-recreate proxy proxy_limited proxy_unlimited proxy_limited_debug
 ```
 
-**Tearing down.** None of these commands needs a key. The engines' model and backend volumes stay, so the next run
-skips those downloads; add `-v` to the engines command to remove them:
+**Tearing down.** None of these commands needs a key. The engines' model, backend and data volumes stay, so the next
+run skips those downloads; add `-v` to the engines command to remove them:
 
 ```bash
 docker compose -p ha_live_openai down

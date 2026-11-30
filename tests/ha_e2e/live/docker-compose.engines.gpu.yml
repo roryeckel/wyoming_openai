@@ -18,7 +18,7 @@ services:
 
   localai:
     <<: *gpu
-    image: localai/localai:latest-gpu-nvidia-cuda12
+    image: localai/localai:latest-gpu-nvidia-cuda-12
 
   chatterbox-tts:
     <<: *gpu
