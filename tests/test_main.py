@@ -1509,13 +1509,21 @@ async def test_main_leaves_home_assistant_names_off_without_a_token(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_main_connects_to_home_assistant_in_the_background(monkeypatch):
+async def test_main_connects_to_home_assistant_in_the_background_and_closes_the_connection(monkeypatch):
+    closed = []
+
+    async def aclose(names):
+        closed.append(names)
+
+    monkeypatch.setattr(main_module.HomeAssistantNames, "aclose", aclose)
+
     names, _, started = await _capture_hass_settings(
         monkeypatch, "--stt-hass-token", "token", "--stt-hass-url", "http://ha:8123"
     )
 
     # Started, not awaited, so the server does not wait for Home Assistant
     assert started == [names]
+    assert closed == [names]
     assert names.websocket_url == "ws://ha:8123/api/websocket"
 
 

@@ -681,7 +681,7 @@ class OpenAIEventHandler(AsyncEventHandler):
 
         current_model = audio_stream.model.name if audio_stream.model else None
         if (model.name, language) == (current_model, audio_stream.language):
-            if self._current_bias_names != audio_stream.bias_names:
+            if self._current_bias_names != audio_stream.bias_names and self._sends_stt_names(audio_stream, model.name):
                 _LOGGER.warning(
                     "Transcribe with other names arrived during a Realtime recording, whose session already has its "
                     "prompt or keywords. Send transcribe before audio-start; the names apply from the next audio stream"
@@ -1022,6 +1022,17 @@ class OpenAIEventHandler(AsyncEventHandler):
         if self._stt_client is None:
             raise RealtimeTranscriptionError("No STT client configured for realtime transcription")
         return self._stt_client.realtime.connect(extra_query={"intent": "transcription"})
+
+    def _sends_stt_names(self, audio_stream: _AudioStreamState, model_name: str) -> bool:
+        """Check if _get_stt_bias() adds names for a stream's transport and model, when there are any."""
+        extra_body = (self._stt_realtime_extra_body if audio_stream.realtime else self._stt_extra_body) or {}
+        if self._is_openai_stt_model(model_name, OPENAI_KEYWORD_STT_MODEL_PREFIXES):
+            return "keywords" not in extra_body
+        if audio_stream.realtime and self._is_openai_stt_model(
+            model_name, OPENAI_PROMPTLESS_REALTIME_STT_MODEL_PREFIXES
+        ):
+            return False
+        return "prompt" not in extra_body and not self._takes_no_stt_prompt(model_name)
 
     def _get_stt_bias(self, audio_stream: _AudioStreamState) -> tuple[str | None, list[str] | None]:
         """

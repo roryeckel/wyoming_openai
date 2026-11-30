@@ -10102,6 +10102,43 @@ async def test_a_transcribe_with_other_names_during_a_realtime_recording_is_repo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_name", "extra_body"),
+    [
+        ("gpt-realtime-whisper", None),
+        ("voxtral-mini-latest", None),
+        ("gpt-live-transcribe", {"keywords": ["Fixed"]}),
+        ("gpt-4o-transcribe", {"prompt": "Fixed"}),
+    ],
+)
+async def test_a_transcribe_with_names_that_are_never_sent_is_not_reported(
+    enhanced_handler, mock_info, mock_clients, caplog, model_name, extra_body
+):
+    """Test a Realtime model that gets no names is not said to get them from the next audio stream."""
+    stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name=model_name)
+    stt_client.backend = OpenAIBackend.OPENAI
+    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_realtime_extra_body = extra_body
+    connection = _FakeRealtimeConnection([])
+    stt_client.realtime.connect = Mock(return_value=_FakeRealtimeConnectionManager(connection))
+
+    def transcribe(*names):
+        return Event(type="transcribe", data={"name": model_name, "transcript_names": list(names)})
+
+    assert await enhanced_handler.handle_event(transcribe("Ecobee"))
+    await enhanced_handler.handle_event(Event(type="audio-start", data={"rate": 24000, "width": 2, "channels": 1}))
+    with caplog.at_level(logging.WARNING, logger="wyoming_openai.handler"):
+        assert await enhanced_handler.handle_event(transcribe("Rory"))
+
+    assert enhanced_handler._audio_stream.bias_names == (("Ecobee",),)
+    assert "Transcribe with other names" not in caplog.text
+    # The names are indeed left out of what is sent
+    assert "Ecobee" not in str(enhanced_handler._get_stt_bias(enhanced_handler._audio_stream))
+    await enhanced_handler._drop_audio_stream()
+    await enhanced_handler._drain_background_tasks()
+
+
+@pytest.mark.asyncio
 async def test_home_assistant_names_are_not_added_when_the_extra_body_sets_the_prompt(
     enhanced_handler, mock_info, mock_clients
 ):

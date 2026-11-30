@@ -541,14 +541,14 @@ async def test_debug_log_leaves_out_the_home_assistant_token_and_password(tmp_pa
     log_path = tmp_path / "wyoming_openai.log"
     async with serve(reject, "127.0.0.1", 0) as server:
         with _configured_logging("DEBUG", log_path, secrets=[None, None, token]):
-            names = HomeAssistantNames(token, f"http://user:{SECRET}@127.0.0.1:{_listening_port(server)}")
+            names = HomeAssistantNames(token, f"http://user:{SECRET}%2F@127.0.0.1:{_listening_port(server)}")
             names.start()
             async with asyncio.timeout(5):
                 while "Not connecting to Home Assistant" not in (log := _log_text(log_path)):
                     await asyncio.sleep(0.01)
             await names.aclose()
 
-    basic = base64.b64encode(f"user:{SECRET}".encode()).decode()
+    basic = base64.b64encode(f"user:{SECRET}/".encode()).decode()
     assert received == [({"type": "auth", "access_token": token}, f"Basic {basic}")]
     assert "rejected the access token: Not a token: ..." in log
     assert "> TEXT" in log

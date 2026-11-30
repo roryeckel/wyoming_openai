@@ -10,17 +10,18 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: https://api.openai.com/v1
+      STT_OPENAI_KEY: ${STT_OPENAI_KEY:?set it in .env, see .env.example}
       STT_STREAMING_MODELS: "gpt-transcribe"
       STT_REALTIME_MODELS: "gpt-live-transcribe gpt-realtime-whisper"
       STT_BACKEND: "OPENAI"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
+      STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}
       TTS_OPENAI_URL: https://api.openai.com/v1
+      TTS_OPENAI_KEY: ${TTS_OPENAI_KEY:?set it in .env, see .env.example}
       TTS_MODELS: "gpt-4o-mini-tts"
       # TTS_REALTIME_MODELS: "gpt-realtime-2.1-mini"
       # TTS_STREAMING_MODELS: "gpt-realtime-2.1-mini"  # Sentence by sentence, which keeps Realtime close to the text
       TTS_BACKEND: "OPENAI"
       # TTS_VOICES: "alloy ash coral echo fable onyx nova sage shimmer"
       TTS_SPEED: "1.0"
-    env_file:
-      - .env

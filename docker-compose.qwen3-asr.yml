@@ -10,6 +10,7 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: http://vllm:8000/v1
+      # STT_OPENAI_KEY: ${STT_OPENAI_KEY:-}  # Only for a server that checks one
       STT_MODELS: "qwen3-asr"
       STT_BACKEND: "OPENAI"
       # Qwen3-ASR takes the prompt as context, with far more room than Whisper's 223 tokens, so the names
@@ -18,11 +19,9 @@ services:
       STT_PROMPT_MAX_TOKENS: "1000"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
+      STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}
       # Qwen3-ASR doesn't provide TTS capabilities, only transcription
       # You can combine this with other services for TTS if needed
-    env_file:
-      - path: .env
-        required: false
     depends_on:
       vllm:
         condition: service_healthy

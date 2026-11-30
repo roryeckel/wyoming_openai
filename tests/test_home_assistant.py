@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -10,7 +11,13 @@ from websockets.asyncio.server import serve
 
 import wyoming_openai.home_assistant as home_assistant_module
 from wyoming_openai.const import HASS_CLOSE_TIMEOUT
-from wyoming_openai.home_assistant import HomeAssistantNames, _changes_names, hass_websocket_url, parse_hass_names
+from wyoming_openai.home_assistant import (
+    HomeAssistantNames,
+    _changes_names,
+    hass_basic_auth,
+    hass_websocket_url,
+    parse_hass_names,
+)
 
 TOKEN = "secret-token"
 
@@ -201,11 +208,35 @@ async def until(condition, timeout=5.0):
         ("http://ha:8123/api/websocket", "ws://ha:8123/api/websocket"),
         (" http://ha:8123\n", "ws://ha:8123/api/websocket"),
         ("http://[::1]:8123", "ws://[::1]:8123/api/websocket"),
-        ("https://user:p%40ss@ha.example.com", "wss://user:p%40ss@ha.example.com/api/websocket"),
+        # Without the user name and password, which are sent in a header
+        ("https://user:p%40ss@ha.example.com:8123", "wss://ha.example.com:8123/api/websocket"),
     ],
 )
 def test_hass_websocket_url(url, expected):
     assert hass_websocket_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    ("userinfo", "expected"),
+    [
+        ("", None),
+        ("user:hunter2@", "user:hunter2"),
+        # Decoded, as the HTTP client does with those of the other URLs
+        ("user:p%40s%2Fs%20%22%C3%A4@", 'user:p@s/s "\u00e4'),
+        ("us%40er:p\u00e4ss@", "us@er:p\u00e4ss"),
+        ("user:a:b@", "user:a:b"),
+        ("user@", "user:"),
+    ],
+)
+def test_hass_basic_auth(userinfo, expected):
+    header = hass_basic_auth(f"http://{userinfo}ha:8123")
+
+    if expected is None:
+        assert header is None
+    else:
+        assert header is not None
+        scheme, _, value = header.partition(" ")
+        assert (scheme, base64.b64decode(value).decode()) == ("Basic", expected)
 
 
 @pytest.mark.parametrize(
@@ -227,6 +258,10 @@ def test_hass_websocket_url(url, expected):
         "http://u:hunter2/x@ha:8123",
         "http://u:hunter2?x@ha:8123",
         "http://u:12/hunter2@ha:8123",
+        "http://u:/hunter2?x@ha:8123",
+        "http://u:7/hunter2#x@ha:8123",
+        "http://ha/u:hunter2#x@ha",
+        "http://u%3Ax:hunter2@ha:8123",
         "http://u:hunter2[@ha:8123",
         "http://u:hunter2\u2100@ha:8123",
         "http://u:hunter2 x@ha:8123",
@@ -279,6 +314,22 @@ def test_parse_hass_names_takes_turns_by_domain_and_puts_unavailable_entities_la
         # Unavailable entities last, whatever their domain, so a prompt that runs out of room drops them first
         ("Old Plug",),
     )
+
+
+@pytest.mark.parametrize("child_area_id, area", [(None, "Kitchen"), ("attic", "Attic")])
+def test_parse_hass_names_takes_the_area_of_a_parent_device(child_area_id, area):
+    states = [{"entity_id": "light.lamp", "state": "on", "attributes": {"friendly_name": "Lamp"}}]
+    devices = [
+        {"id": "child", "area_id": child_area_id, "parent_device_id": "parent"},
+        {"id": "parent", "area_id": "kitchen"},
+        {"id": "orphan", "area_id": None, "parent_device_id": "gone"},
+    ]
+    areas = [{"area_id": "attic", "name": "Attic"}, {"area_id": "kitchen", "name": "Kitchen"}]
+
+    names = parse_hass_names(["light.lamp"], states, {"light.lamp": {"device_id": "child"}}, devices, areas, [])
+
+    # The area in use comes before the entity, and the other one after it
+    assert names[:2] == ((area,), ("Lamp",))
 
 
 def test_parse_hass_names_rejects_an_unexpected_reply():
@@ -518,6 +569,54 @@ async def test_reconnects_and_keeps_the_names_while_disconnected(fake_hass, watc
 
     assert "using the names read before, and connecting again in 0.2 seconds" in caplog.text
     assert fake_hass.reads() == 2
+
+
+@pytest.mark.asyncio
+async def test_warns_once_per_outage(fake_hass, watch, caplog):
+    def outages():
+        return [
+            record.levelno
+            for record in caplog.records
+            if record.getMessage().startswith("No connection to Home Assistant")
+        ]
+
+    names = watch()
+    await until(lambda: names.names == EXPECTED_NAMES)
+    with caplog.at_level(logging.DEBUG, logger="wyoming_openai.home_assistant"):
+        for _ in range(2):
+            caplog.clear()
+            fake_hass.errors["get_states"] = {"code": "unknown_error", "message": "Failed"}
+            await fake_hass.disconnect()
+            await until(lambda: len(outages()) >= 4)
+            # A second outage is worth a warning again, and only its first failure is
+            del fake_hass.errors["get_states"]
+            await until(lambda: "Read 12 names from Home Assistant" in caplog.text)
+            assert outages()[0] == logging.WARNING
+            assert set(outages()[1:]) == {logging.DEBUG}
+
+
+@pytest.mark.asyncio
+async def test_does_not_follow_a_redirect_to_another_server(fake_hass, caplog):
+    """It would be sent the access token, and the user name and password in the URL."""
+    requests = []
+
+    def redirect(connection, request):
+        requests.append(request.headers["Authorization"])
+        response = connection.respond(302, "")
+        response.headers["Location"] = fake_hass.url.replace("http", "ws") + "/api/websocket"
+        return response
+
+    async with serve(fake_hass.handler, "127.0.0.1", 0, process_request=redirect) as server:
+        names = HomeAssistantNames(TOKEN, f"http://user:p%2Fss@127.0.0.1:{_port(server)}", retry_seconds=10)
+        with caplog.at_level(logging.WARNING, logger="wyoming_openai.home_assistant"):
+            names.start()
+            try:
+                await until(lambda: "cannot follow cross-origin redirect" in caplog.text)
+            finally:
+                await names.aclose()
+
+    assert requests == ["Basic " + base64.b64encode(b"user:p/ss").decode()]
+    assert fake_hass.logins == 0
 
 
 @pytest.mark.asyncio
