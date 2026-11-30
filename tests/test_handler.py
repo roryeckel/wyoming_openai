@@ -8655,7 +8655,7 @@ async def test_a_write_to_a_client_that_reset_its_connection_raises_the_reset(mo
 
 
 @pytest.mark.asyncio
-async def test_a_backend_connection_error_is_raised_even_when_the_client_is_gone_too(mock_info):
+async def test_a_backend_connection_error_is_raised_even_when_the_client_is_gone_too(mock_info, caplog):
     """Only the error the client connection was lost with ends the handler quietly, not another connection's."""
     reader = asyncio.StreamReader()
     reader.feed_data(b'{"type":"describe"}\n')
@@ -8669,8 +8669,63 @@ async def test_a_backend_connection_error_is_raised_even_when_the_client_is_gone
 
     handler.handle_event = handle_event
 
-    with pytest.raises(ConnectionResetError, match="backend reset"):
-        await handler.run()
+    with caplog.at_level(logging.ERROR, logger="wyoming_openai.handler"):
+        with pytest.raises(ConnectionResetError, match="backend reset"):
+            await handler.run()
+
+    assert "Backend connection lost" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "truncated_or_malformed",
+    [
+        b'{"type":"audio-chunk","data":{"rate":16000,"width":2,"channels":1},"payload_length":8}\n\x00\x01',
+        b'{"type":"describe","data_length":"not-a-number"}\n',
+    ],
+    ids=["stream ends mid-event", "non-integer data_length"],
+)
+async def test_a_truncated_or_malformed_event_ends_the_handler_without_an_exception(
+    mock_info, caplog, truncated_or_malformed
+):
+    """
+    A client that goes away in the middle of an event, or sends a length header that is not a number, ends its
+    handler as a disconnect rather than with an exception nothing retrieves. wyoming 1.12 does this; the pin relies
+    on it.
+    """
+
+    def handler_factory(reader, writer):
+        return OpenAIEventHandler(reader, writer, info=mock_info, stt_client=None, tts_client=None)
+
+    server = AsyncTcpServer("127.0.0.1", 0)
+    server_task = asyncio.create_task(server.run(handler_factory), name="wyoming-test-server")
+    try:
+        async with asyncio.timeout(2):
+            while server._server is None:
+                await asyncio.sleep(0)
+        listener = server._server
+        assert isinstance(listener, asyncio.Server)
+        port = listener.sockets[0].getsockname()[1]
+
+        with caplog.at_level(logging.DEBUG):
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client_socket:
+                async with asyncio.timeout(2):
+                    while not server._handlers:
+                        await asyncio.sleep(0.01)
+                (run_task,) = server._handlers
+                await _settle()  # Waiting for an event
+                client_socket.sendall(truncated_or_malformed)
+                # Closing the socket sends a FIN, which ends the event the server is reading
+
+            done, _ = await asyncio.wait([run_task], timeout=2)
+            assert done
+        assert run_task.exception() is None
+    finally:
+        server_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await server_task
+
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR], caplog.text
 
 
 @pytest.mark.asyncio

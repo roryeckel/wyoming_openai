@@ -27,7 +27,7 @@ dependencies = [
     # The HA E2E harness passes proxy=None, which websockets only accepts in 15+.
     # openai[realtime] caps websockets at <16, so 15.0.1 is the newest version we can install.
     "websockets>=15.0.1,<16",
-    "wyoming==1.11.0",
+    "wyoming==1.12.0",
     "yasbd-lib>=1.0.5,<2.0"
 ]
 
