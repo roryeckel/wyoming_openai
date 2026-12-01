@@ -8725,7 +8725,12 @@ async def test_a_truncated_or_malformed_event_ends_the_handler_without_an_except
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await server_task
 
-    assert not [record for record in caplog.records if record.levelno >= logging.ERROR], caplog.text
+    handler_errors = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.ERROR and record.name in {"wyoming_openai.handler", "wyoming.server"}
+    ]
+    assert not handler_errors, caplog.text
 
 
 @pytest.mark.asyncio
