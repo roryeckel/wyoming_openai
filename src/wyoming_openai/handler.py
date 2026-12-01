@@ -379,8 +379,10 @@ class OpenAIEventHandler(AsyncEventHandler):
         except ConnectionError as err:
             # asyncio keeps the error it lost the client connection with on the reader, and raises that object from
             # the read, from a write (see write_event) and from wait_closed(), whose frames it then also carries. Any
-            # other error is not the client's, as that of a backend connection, even if the client is gone too
+            # other error is not the client's, as that of a backend connection, even if the client is gone too. The
+            # server drops a task's ConnectionError quietly (wyoming 1.12), so this one is logged before it is raised
             if err is not self.reader.exception():
+                _LOGGER.exception("Backend connection lost")
                 raise
             _LOGGER.debug("Client connection lost: %s", err)
 
