@@ -29,6 +29,9 @@ x-openai-env: &openai-env
   TTS_REALTIME_MODELS: gpt-realtime-2.1-mini
   TTS_STREAMING_MODELS: gpt-realtime-2.1-mini
   TTS_BACKEND: OPENAI
+  # With HA_LIVE_HASS_TOKEN, the names this Home Assistant exposes to Assist bias STT; unset, names stay off
+  STT_HASS_URL: ${HA_LIVE_HASS_TOKEN:+http://homeassistant:8123}
+  STT_HASS_TOKEN: ${HA_LIVE_HASS_TOKEN:-}
 
 services:
   proxy_openai:

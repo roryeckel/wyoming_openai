@@ -29,20 +29,26 @@ from .const import (
     DEFAULT_LOG_BACKUP_COUNT,
     DEFAULT_LOG_MAX_BYTES,
     DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_STT_PROMPT_MAX_TOKENS,
+    DISTIL_WHISPER_MODEL_NAME_PART,
+    OPENAI_KEYWORD_STT_MODEL_PREFIXES,
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MIN_SPEED,
     __version__,
 )
 from .handler import STT_CONCURRENT_REQUESTS, TTS_CONCURRENT_REQUESTS, OpenAIEventHandler
+from .home_assistant import HomeAssistantNames
 from .utilities import (
     clamp_realtime_tts_speed,
     create_enum_parser,
     create_json_object_parser,
     get_realtime_tts_speed,
+    parse_bool,
     parse_finite_float,
     parse_non_negative_int,
     parse_positive_int,
     parse_voice_labels,
+    prompt_has_room_for_names,
     public_url,
     validate_api_key,
     validate_base_url,
@@ -224,6 +230,29 @@ async def main():
     )
     parser.add_argument("--stt-prompt", default=os.getenv("STT_PROMPT", None), help="Optional prompt for STT requests")
     parser.add_argument(
+        "--stt-prompt-max-tokens",
+        type=parse_non_negative_int,
+        default=env_default("STT_PROMPT_MAX_TOKENS") or DEFAULT_STT_PROMPT_MAX_TOKENS,
+        help=(
+            "Estimated tokens the names sent with transcribe and read from Home Assistant may bring the STT prompt "
+            "to; names that do not fit are left out, while --stt-prompt is always kept whole. The estimate is of "
+            "Whisper's tokens and errs high, so the default usually stays within Whisper's 223; models with a longer "
+            "context, such as Qwen3-ASR, can take more "
+            f"(default: {DEFAULT_STT_PROMPT_MAX_TOKENS}; 0 sends every name)"
+        ),
+    )
+    parser.add_argument(
+        "--stt-transcript-names",
+        type=parse_bool,
+        nargs="?",
+        const=True,
+        default=env_default("STT_TRANSCRIPT_NAMES") or False,
+        help=(
+            "Add the transcript_names, then transcript_terms, a Wyoming client sends with transcribe to the STT "
+            "prompt (default: false)"
+        ),
+    )
+    parser.add_argument(
         "--stt-extra-body",
         type=stt_extra_body_parser,
         default=env_default("STT_EXTRA_BODY"),
@@ -265,6 +294,22 @@ async def main():
             "Optional JSON object merged into the transcription settings of --stt-realtime-models sessions; "
             "it cannot set the model (--stt-extra-body only applies to /v1/audio/transcriptions)"
         ),
+    )
+
+    # Home Assistant names for the STT prompt
+    parser.add_argument(
+        "--stt-hass-token",
+        type=str.strip,
+        default=env_default("STT_HASS_TOKEN"),
+        help=(
+            "Long-lived access token of a Home Assistant administrator. With --stt-hass-url, the names of the "
+            "entities, areas and floors exposed to Assist are added to the STT prompt after --stt-prompt"
+        ),
+    )
+    parser.add_argument(
+        "--stt-hass-url",
+        default=env_default("STT_HASS_URL"),
+        help="Home Assistant URL, such as http://homeassistant.local:8123; needed with --stt-hass-token to read names",
     )
 
     # TTS configuration
@@ -404,12 +449,19 @@ async def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    hass_names: HomeAssistantNames | None = None
+    if args.stt_hass_token and args.stt_hass_url and stt_requested:
+        try:
+            hass_names = HomeAssistantNames(args.stt_hass_token, args.stt_hass_url)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     configure_logging(
         args.log_level,
         args.log_file,
         max_bytes=args.log_max_bytes,
         backup_count=args.log_backup_count,
-        secrets=[args.stt_openai_key, args.tts_openai_key],
+        secrets=[args.stt_openai_key, args.tts_openai_key, args.stt_hass_token],
     )
     _logger = logging.getLogger(__name__)
 
@@ -429,6 +481,29 @@ async def main():
         _logger.warning(
             "TTS extra body is set but unused: every TTS model is a Realtime model; use --tts-realtime-extra-body"
         )
+
+    if args.stt_hass_token and not stt_requested:
+        _logger.warning("A Home Assistant token is set but unused: no STT models are configured")
+    # Not an error: the compose examples share the token through .env, but each sets the URL itself
+    if args.stt_hass_token and not args.stt_hass_url and stt_requested:
+        _logger.warning(
+            "--stt-hass-token (STT_HASS_TOKEN) is set without --stt-hass-url (STT_HASS_URL), so no Home Assistant "
+            "names are read"
+        )
+    if args.stt_hass_url and not args.stt_hass_token and stt_requested:
+        _logger.warning(
+            "--stt-hass-url (STT_HASS_URL) is set without --stt-hass-token (STT_HASS_TOKEN), so no Home Assistant "
+            "names are read"
+        )
+    stt_model_names = {*args.stt_models, *args.stt_streaming_models, *args.stt_realtime_models}
+    names_on = hass_names is not None or args.stt_transcript_names
+    for model_name in sorted(stt_model_names):
+        if names_on and DISTIL_WHISPER_MODEL_NAME_PART in model_name.casefold():
+            _logger.warning(
+                "STT model %s looks like a Distil-Whisper model, which a prompt does not help: the names in it are "
+                "ignored, or truncate or repeat the transcript. Use a standard Whisper model for names",
+                model_name,
+            )
 
     def warn_unused_concurrency_limits(stt_configured: bool, tts_configured: bool) -> None:
         """
@@ -455,6 +530,22 @@ async def main():
 
         stt_client = await stt_factory(api_key=args.stt_openai_key, base_url=args.stt_openai_url)
         _logger.debug("Detected STT backend: %s", stt_client.backend)
+
+        # Keywords leave STT_PROMPT out of their budget, so only a model that gets the names in its prompt can lose them
+        keyword_models_only = stt_client.backend == OpenAIBackend.OPENAI and all(
+            model_name.startswith(OPENAI_KEYWORD_STT_MODEL_PREFIXES) for model_name in stt_model_names
+        )
+        if (
+            names_on
+            and not keyword_models_only
+            and not prompt_has_room_for_names(args.stt_prompt, args.stt_prompt_max_tokens)
+        ):
+            _logger.warning(
+                "--stt-prompt (STT_PROMPT) leaves no room for names in the %d estimated tokens of "
+                "--stt-prompt-max-tokens (STT_PROMPT_MAX_TOKENS), so no names are added to the STT prompt; raise it, "
+                "or set it to 0 for no limit",
+                args.stt_prompt_max_tokens,
+            )
 
     tts_client: CustomAsyncOpenAI | None = None
     if tts_requested:
@@ -619,6 +710,11 @@ async def main():
         else:
             _logger.warning("No TTS models specified")
 
+        if hass_names is not None:
+            # Connects in the background, so the server does not wait for Home Assistant; the result is logged
+            hass_names.start()
+            exit_stack.push_async_callback(hass_names.aclose)
+
         # Both limits take a whole number of at least 0, where 0 means no limit, and fall back to their own default
         # when not given
         warn_unused_concurrency_limits(stt_configured=bool(asr_programs), tts_configured=bool(tts_programs))
@@ -653,6 +749,9 @@ async def main():
                 tts_speed=args.tts_speed,
                 tts_instructions=args.tts_instructions,
                 stt_prompt=args.stt_prompt,
+                stt_hass_names=hass_names,
+                stt_transcript_names=args.stt_transcript_names,
+                stt_prompt_max_tokens=args.stt_prompt_max_tokens,
                 stt_extra_body=args.stt_extra_body,
                 stt_realtime_models=args.stt_realtime_models,
                 stt_realtime_extra_body=args.stt_realtime_extra_body,

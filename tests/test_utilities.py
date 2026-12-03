@@ -12,18 +12,23 @@ from wyoming_openai.utilities import (
     RealtimePcmResampler,
     SsmlTextTransformer,
     advertised_language,
+    build_keywords,
+    build_prompt,
     clamp_realtime_tts_speed,
     create_enum_parser,
     create_json_object_parser,
     decode_pcm_samples,
     downmix_pcm_samples,
+    estimate_prompt_tokens,
     get_extra_body_boolean_field,
     get_realtime_tts_audio_output,
     get_realtime_tts_speed,
     language_tags_match,
+    parse_bool,
     parse_finite_float,
     parse_non_negative_int,
     parse_voice_labels,
+    prompt_has_room_for_names,
     strip_ssml,
     validate_audio_format,
     validate_realtime_stt_extra_body,
@@ -634,3 +639,190 @@ def test_realtime_converter_rejects_a_rate_below_the_minimum():
 def test_realtime_converter_rejects_an_unsupported_pcm_format(width, channels):
     with pytest.raises(ValueError):
         RealtimeAudioConverter(24000, width, channels)
+
+
+def test_build_prompt_puts_stt_prompt_first():
+    groups = [("Kitchen",), ("Ecobee", "Thermostat")]
+    assert build_prompt("Smart home commands", groups, 200) == "Smart home commands. Kitchen, Ecobee, Thermostat."
+    assert build_prompt("Commands:", groups, 200) == "Commands: Kitchen, Ecobee, Thermostat."
+    assert build_prompt(None, groups, 200) == "Kitchen, Ecobee, Thermostat."
+
+
+@pytest.mark.parametrize("prefix", ["家庭命令。", "家庭命令！", "Befehle;"])
+def test_build_prompt_keeps_a_prefix_that_already_ends_a_sentence(prefix):
+    assert build_prompt(prefix, [("厨房",)], 200) == f"{prefix} 厨房."
+
+
+def test_build_prompt_skips_names_added_before():
+    groups = [("Kitchen",), ("kitchen", "Kitchen  Light"), ("KITCHEN",), (" ",), ("Lamp", "lamp")]
+    assert build_prompt(None, groups, 200) == "Kitchen, Kitchen Light, Lamp."
+
+
+def test_build_prompt_leaves_out_a_group_that_does_not_fit_and_goes_on():
+    # In tenths, with 20 for the separator after each name: Kitchen costs 41, Ecobee and Thermostat 34 and 62, and
+    # Lamp 27
+    groups = [("Kitchen",), ("Ecobee", "Thermostat"), ("Lamp",), ("Ecobee",)]
+    # The group after Kitchen does not fit whole, but the shorter ones after it do, even a name of the group left out
+    assert build_prompt(None, groups, 11) == "Kitchen, Lamp, Ecobee."
+    assert build_prompt(None, groups, 14) == "Kitchen, Ecobee, Thermostat."
+
+
+def test_build_prompt_and_keywords_take_every_name_with_no_limit():
+    """Test a budget of 0, for models with a longer context than Whisper's, sets no limit."""
+    groups = [(f"Light {number}",) for number in range(1000)] + [("Light 1",)]
+    names = [f"Light {number}" for number in range(1000)]
+    assert build_prompt("Commands.", groups, 0) == f"Commands. {', '.join(names)}."
+    assert build_keywords(groups, 0) == names
+
+
+@pytest.mark.parametrize(
+    ("prefix", "max_tokens", "has_room"),
+    [
+        # The smallest name takes 2.5: one character of the cheapest script, and two for the separator after it
+        (None, 3, True),
+        (None, 2, False),
+        # "Smart home commands." takes 6.3
+        ("Smart home commands.", 9, True),
+        ("Smart home commands.", 8, False),
+        # The "." a prefix is ended with counts too
+        ("Smart home commands", 8, False),
+        # "а." takes 2.5, so the smallest name fills the budget exactly
+        ("а.", 5, True),
+        ("A long prompt", 0, True),
+    ],
+)
+def test_prompt_has_room_for_names(prefix, max_tokens, has_room):
+    assert prompt_has_room_for_names(prefix, max_tokens) is has_room
+    # It agrees with the prompt that is built from the smallest name
+    assert (build_prompt(prefix, [("а",)], max_tokens) != prefix) is has_room
+
+
+@pytest.mark.parametrize("prefix", ["A long prompt that does not leave room for any name ", None])
+def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix):
+    assert build_prompt(prefix, [("Kitchen",)], 4) == prefix
+    assert build_prompt(prefix, [], 200) == prefix
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        # A word of Latin letters counts by its length, and an accented letter and a digit or punctuation mark more
+        ("Kitchen", 3),
+        ("Schlafzimmerrollladen", 12),
+        ("Kitchen, Ecobee.", 8),
+        ("Smart home commands.", 7),
+        ("Küche", 3),
+        ("RT-AX82U-0F90", 19),
+        ("Living Room", 3),
+        # Capitals count more: 0.1 at the start of a Latin word and 0.5 inside it, and in another script the bytes
+        ("LIVING ROOM", 7),
+        ("КУХНЯ", 9),
+        ("ΚΟΥΖΙΝΑ", 13),
+        # A character of another script counts at the script's rate
+        ("Кухня", 3),
+        # The rare letters of Serbian, Macedonian and Belarusian in either case, and those outside the fitted scripts
+        ("ЉљЎўЂђ", 9),
+        ("Љ", 2),
+        ("Ў", 2),
+        ("Ђ", 2),
+        # A capital after a space starts a word of its own, and one after a Latin letter is inside one
+        ("Кухня Лампа", 5),
+        ("aЖ", 3),
+        ("Кухня, Лампа", 7),
+        ("қө", 4),
+        ("Κουζίνα", 6),
+        ("מטבח", 4),
+        ("ไฟ", 2),
+        ("리빙", 3),
+        ("リビング", 5),
+        ("厨房, 客厅.", 11),
+        # Any other character counts its UTF-8 bytes
+        ("😀", 4),
+        ("Mustang RC (❄|☀)", 16),
+        ("ա", 2),
+        ("Ա", 2),
+        ("ἀἀἀ", 3),
+        # A single space counts nothing, and other whitespace its bytes
+        ("a b", 2),
+        ("a  b", 3),
+        ("a\nb", 3),
+        ("\r\n", 2),
+        ("", 0),
+    ],
+)
+def test_estimate_prompt_tokens(text, tokens):
+    assert estimate_prompt_tokens(text) == tokens
+
+
+# What Whisper's multilingual tokenizer makes of these, with the space a prompt starts with
+WHISPER_TOKENS = [
+    ("Living Room, Kitchen Ceiling Light, Garage Door, Ecobee, Hallway Thermostat.", 19),
+    ("Wohnzimmerlampe, Küchenlicht, Schlafzimmerrollladen, Garagentor, Gästebadheizung.", 31),
+    ("Light salon, Światło w kuchni, Żaluzje sypialnia, Łazienka grzejnik.", 29),
+    ("Свет в гостиной, Лампа на кухне, Шторы в спальне, Гаражные ворота.", 30),
+    ("Φως σαλονιού, Κουζίνα, Γκαράζ, Θερμοστάτης.", 30),
+    ("リビングの照明, キッチンライト, 寝室のカーテン, ガレージのドア.", 35),
+    ("客厅灯, 厨房吊灯, 主卧窗帘, 车库门, 浴室暖气.", 42),
+    ("거실 조명, 주방 천장등, 안방 커튼, 차고 문.", 22),
+    ("RT-AX82U, STR-AN1000, Zigbee2MQTT, Aqara FP2, Roborock S8.", 31),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "lower_case_tokens", "capitals_tokens"),
+    [("Living Room Ceiling Light", 5, 13), ("Кухня", 2, 5), ("Κουζίνα", 4, 8)],
+)
+def test_estimate_prompt_tokens_grows_with_capitals(name, lower_case_tokens, capitals_tokens):
+    """Test the estimate of a name in capitals, which Whisper's tokenizer splits into more tokens, is not under that."""
+    assert estimate_prompt_tokens(name) >= lower_case_tokens
+    assert estimate_prompt_tokens(name.upper()) >= capitals_tokens
+
+
+def test_build_prompt_takes_a_name_that_fills_the_budget_exactly():
+    # The costs are in tenths, with 20 for the separator: Lamp is 28 and 21 and 22 small letters 125 and 130
+    assert build_prompt(None, [("Lamp",), ("Lamp",)], 3) == "Lamp."
+    assert build_prompt(None, [("а",)], 3) == "а."
+    assert build_prompt(None, [("а" * 21,)], 13) == f"{'а' * 21}."
+    assert build_prompt(None, [("а" * 22,)], 13) == f"{'а' * 22}."
+
+
+@pytest.mark.parametrize(("text", "whisper_tokens"), WHISPER_TOKENS)
+def test_estimate_prompt_tokens_is_close_to_whispers_count(text, whisper_tokens):
+    """Test the estimate errs high by less than twofold, and is at most a tenth under, for a list of rare characters."""
+    assert 0.9 * whisper_tokens <= estimate_prompt_tokens(text) <= 1.8 * whisper_tokens
+
+
+def test_build_prompt_fills_the_budget():
+    """Test the budget is filled to within the cost of a name, so no room is lost to rounding each name up."""
+    prompt = build_prompt("Commands.", [(f"Lamp {'x' * (number % 5 + 1)}{number}",) for number in range(500)], 200)
+    assert prompt is not None
+    assert 185 <= estimate_prompt_tokens(prompt) <= 200
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        *[(value, True) for value in ("true", "Yes", " on ", "1")],
+        *[(value, False) for value in ("false", "NO", "off", "0")],
+    ],
+)
+def test_parse_bool(value, expected):
+    assert parse_bool(value) is expected
+
+
+@pytest.mark.parametrize("value", ["", "maybe", "2"])
+def test_parse_bool_rejects_other_values(value):
+    with pytest.raises(argparse.ArgumentTypeError, match="expected true or false"):
+        parse_bool(value)
+
+
+def test_build_keywords_picks_names_as_the_prompt_does():
+    groups = [("Kitchen",), ("Ecobee", "Thermostat"), ("kitchen",), ("Lamp",)]
+    assert build_keywords(groups, 200) == ["Kitchen", "Ecobee", "Thermostat", "Lamp"]
+    # Without STT_PROMPT, which keywords leave in the prompt, the whole budget is the names'
+    assert build_keywords(groups, 10) == ["Kitchen", "Lamp"]
+
+
+def test_build_keywords_leaves_out_the_characters_openai_rejects():
+    groups = [("<Kitchen>",), ("Line\nBreak", "A<B"), ("<>",), ("Ok\r\n",)]
+    assert build_keywords(groups, 200) == ["Kitchen", "Line Break", "A B", "Ok"]
