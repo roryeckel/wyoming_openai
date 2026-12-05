@@ -4877,6 +4877,26 @@ async def test_http_tts_output_gain_preserves_integral_stop_timestamp(enhanced_h
 
 
 @pytest.mark.asyncio
+async def test_http_tts_output_gain_preserves_integral_stop_timestamp_across_sentences(
+    enhanced_handler, mock_info, mock_clients
+):
+    _, tts_client = mock_clients
+    enhanced_handler._tts_gain_db = 8
+    mock_info.tts[0].supports_synthesize_streaming = True
+    frames = {"First one.": 15915, "Second one.": 35639, "Third one.": 6022}
+    # Fractional milliseconds per sentence, but exactly 2399 ms together at 24 kHz.
+    _mock_speech_response(tts_client, lambda text: [_pcm_wav_with_unbounded_sizes(b"\x00\x01" * frames[text])])
+
+    assert await enhanced_handler.handle_event(SynthesizeStart(voice=SynthesizeVoice(name="alloy")).event())
+    assert await enhanced_handler._process_ready_sentences(list(frames))
+    assert await enhanced_handler.handle_event(Event(type="synthesize-stop"))
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert events[-2].type == "audio-stop"
+    assert events[-2].data["timestamp"] == 2399
+    assert sum(len(ev.payload) for ev in events if ev.type == "audio-chunk") == sum(frames.values()) * 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("float_format", [False, True])
 async def test_http_tts_output_gain_handles_short_raw_pcm_and_float_wav(enhanced_handler, mock_clients, float_format):
     _, tts_client = mock_clients
