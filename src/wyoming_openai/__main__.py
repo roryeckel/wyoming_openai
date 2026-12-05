@@ -324,7 +324,7 @@ async def main():
         "--tts-gain-db",
         type=parse_finite_float,
         default=env_default("TTS_GAIN_DB") or 0.0,
-        help="Experimental HTTP TTS output gain in dB (-60 to 60; default 0 bypasses processing)",
+        help="HTTP TTS output gain in dB (-60 to 60; default 0 bypasses processing)",
     )
     parser.add_argument(
         "--tts-peak-limit-dbfs",
