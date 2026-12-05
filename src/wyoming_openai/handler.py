@@ -2614,20 +2614,24 @@ class OpenAIEventHandler(AsyncEventHandler):
         await self._write_tts_audio_stop()
         return True
 
-    async def _write_tts_audio_chunk(self, audio_data: bytes, framer: WavFramer) -> None:
+    async def _write_tts_audio_chunk(
+        self, audio_data: bytes, framer: WavFramer, *, end_timestamp: float | None = None
+    ) -> None:
         """Send PCM in a framer's format and move the stream's timestamp past it; empty audio sends nothing."""
         if not audio_data:
             return
         timestamp = self._synthesis.timestamp
         # Kept current chunk by chunk, so a sentence that fails or is cancelled midway is stopped at what was sent;
         # moved before the write, which waits for the client, so a stop() meanwhile counts this chunk too
-        self._synthesis.timestamp = self._advance_audio_timestamp(
-            timestamp,
-            audio_data=audio_data,
-            audio_rate=framer.rate,
-            audio_width=framer.width,
-            audio_channels=framer.channels,
-        )
+        if end_timestamp is None:
+            end_timestamp = self._advance_audio_timestamp(
+                timestamp,
+                audio_data=audio_data,
+                audio_rate=framer.rate,
+                audio_width=framer.width,
+                audio_channels=framer.channels,
+            )
+        self._synthesis.timestamp = end_timestamp
         await self._write_event_or_fail(
             AudioChunk(
                 audio=audio_data,
@@ -2692,6 +2696,8 @@ class OpenAIEventHandler(AsyncEventHandler):
         """
         framer = WavFramer(audio_format)
         limiter: PcmPeakLimiter | None = None
+        response_start = self._synthesis.timestamp
+        emitted_frames = 0
 
         def apply_gain(audio_data: bytes) -> bytes:
             nonlocal limiter
@@ -2708,12 +2714,18 @@ class OpenAIEventHandler(AsyncEventHandler):
 
             async def write_audio(audio_data: bytes) -> None:
                 """Send the audio start once the format is known, then the PCM."""
-                nonlocal wrote_audio
+                nonlocal emitted_frames, wrote_audio
                 if not self._synthesis.audio_started:
                     await self._write_tts_audio_start(framer.rate, framer.width, framer.channels)
                 if not audio_data:
                     return
-                await self._write_tts_audio_chunk(audio_data, framer)
+                end_timestamp = None
+                if limiter is not None:
+                    # The lookahead splits the PCM differently. Count response frames before converting to
+                    # milliseconds so adding a tail cannot round an integral AudioStop timestamp down by one.
+                    emitted_frames += len(audio_data) // (framer.width * framer.channels)
+                    end_timestamp = response_start + emitted_frames * 1000 / framer.rate
+                await self._write_tts_audio_chunk(audio_data, framer, end_timestamp=end_timestamp)
                 wrote_audio = True
 
             async with contextlib.aclosing(chunks) as audio_stream:

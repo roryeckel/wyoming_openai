@@ -214,9 +214,10 @@ on the proxy. The gain is applied to HTTP speech audio, not sent to the
 provider or applied to Realtime. The limiter uses up to 5 ms of lookahead per
 response, including each streamed sentence, without waiting for the whole
 response. Leave `TTS_PEAK_LIMIT_DBFS` at its default unless you need a different
-ceiling. It caps the digital sample peak, not the reconstructed true peak.
-This is not loudness normalization and cannot undo audio that was already
-clipped upstream.
+ceiling. It caps the digital sample peak sent over Wyoming, not the
+reconstructed true peak. Later resampling or re-encoding can change the
+peak again. This is not loudness normalization and cannot undo audio that
+was already clipped upstream.
 
 ### Concurrency Limits
 

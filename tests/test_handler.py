@@ -4861,6 +4861,42 @@ async def test_http_tts_output_gain_keeps_first_audio_incremental(enhanced_handl
 
 
 @pytest.mark.asyncio
+async def test_http_tts_output_gain_preserves_integral_stop_timestamp(enhanced_handler, mock_clients):
+    _, tts_client = mock_clients
+    enhanced_handler._tts_gain_db = 8
+    pcm = struct.pack("<h", 1000) * 1323  # exactly 30 ms at 44.1 kHz
+    wav = wav_file(fmt_chunk_body(WAVE_FORMAT_PCM, rate=44100, bits=16), pcm)
+    _mock_speech_response(tts_client, [wav[:2048], wav[2048:]])
+
+    assert await enhanced_handler.handle_event(Synthesize(text="Hello", voice=SynthesizeVoice(name="alloy")).event())
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert events[-1].type == "audio-stop"
+    assert events[-1].data["timestamp"] == 30
+    assert sum(len(ev.payload) for ev in events if ev.type == "audio-chunk") == len(pcm)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("float_format", [False, True])
+async def test_http_tts_output_gain_handles_short_raw_pcm_and_float_wav(enhanced_handler, mock_clients, float_format):
+    _, tts_client = mock_clients
+    enhanced_handler._tts_gain_db = 8
+    # The raw response is also shorter than the framer's format probe: all its PCM comes from finish().
+    if float_format:
+        audio = float_wav([0.5, -0.5])
+    else:
+        enhanced_handler._tts_extra_body = {"response_format": "pcm"}
+        audio = struct.pack("<hh", 16384, -16384)
+    _mock_speech_response(tts_client, [audio])
+
+    assert await enhanced_handler.handle_event(Synthesize(text="Hello", voice=SynthesizeVoice(name="alloy")).event())
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert [ev.type for ev in events] == ["audio-start", "audio-chunk", "audio-stop"]
+    assert events[0].data["width"] == events[1].data["width"] == 2
+    ceiling = int(32768 * 10 ** (-1 / 20))
+    assert events[1].payload == struct.pack("<hh", ceiling, -ceiling)
+
+
+@pytest.mark.asyncio
 async def test_http_tts_output_gain_flushes_live_and_buffered_sentences_independently(
     enhanced_handler, mock_info, mock_clients
 ):
