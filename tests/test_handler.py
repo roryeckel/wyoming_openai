@@ -4866,7 +4866,8 @@ async def test_http_tts_output_gain_preserves_integral_stop_timestamp(enhanced_h
     enhanced_handler._tts_gain_db = 8
     pcm = struct.pack("<h", 1000) * 1323  # exactly 30 ms at 44.1 kHz
     wav = wav_file(fmt_chunk_body(WAVE_FORMAT_PCM, rate=44100, bits=16), pcm)
-    _mock_speech_response(tts_client, [wav[:2048], wav[2048:]])
+    # This split makes the old chunk-by-chunk sum end just below 30 ms when the tail is flushed.
+    _mock_speech_response(tts_client, [wav[:1848], wav[1848:]])
 
     assert await enhanced_handler.handle_event(Synthesize(text="Hello", voice=SynthesizeVoice(name="alloy")).event())
     events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
