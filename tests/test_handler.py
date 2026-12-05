@@ -4433,6 +4433,7 @@ async def realtime_tts(enhanced_handler, mock_info, mock_clients):
 @pytest.mark.asyncio
 async def test_realtime_tts_synthesize_flow(enhanced_handler, mock_clients, realtime_tts):
     """Test Realtime TTS sends an out-of-band response and forwards PCM without the speech API."""
+    enhanced_handler._tts_gain_db = 8  # HTTP output gain must not touch Realtime PCM.
     _, tts_client = mock_clients
     connection, manager = realtime_tts(_realtime_tts_events())
 
@@ -4816,6 +4817,85 @@ def _mock_speech_response(
         return stream_response
 
     tts_client.audio.speech.with_streaming_response.create = Mock(side_effect=create)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_pcm", [False, True])
+@pytest.mark.parametrize("gain_db", [0.0, 8.0])
+async def test_http_tts_output_gain_keeps_first_audio_incremental(enhanced_handler, mock_clients, raw_pcm, gain_db):
+    _, tts_client = mock_clients
+    enhanced_handler._tts_gain_db = gain_db
+    enhanced_handler._tts_peak_limit_dbfs = -6
+    pcm = struct.pack("<240h", *([-20000, 18000] * 120))
+    audio = pcm if raw_pcm else _pcm_wav_with_unbounded_sizes(pcm)
+    if raw_pcm:
+        enhanced_handler._tts_extra_body = {"response_format": "pcm"}
+
+    def get_events():
+        return [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+
+    async def read_response():
+        # Headers and partial frames can cross reads. The next read before EOF contains 130 complete samples.
+        split = len(audio) - len(pcm) + 261
+        yield audio[:7]
+        yield audio[7:split]
+        assert [ev.type for ev in get_events()] == ["audio-start", "audio-chunk"]
+        assert len(get_events()[-1].payload) == (10 if gain_db else 130) * 2
+        yield audio[split:]
+
+    _mock_speech_response(tts_client, lambda _: read_response())
+    assert await enhanced_handler.handle_event(Synthesize(text="Hello", voice=SynthesizeVoice(name="alloy")).event())
+    events = get_events()
+    assert events[-1].type == "audio-stop"
+    assert events[-1].data["timestamp"] == 10
+    output = b"".join(ev.payload for ev in events if ev.type == "audio-chunk")
+    if gain_db:
+        ceiling = int(32768 * 10 ** (-6 / 20))
+        assert output == struct.pack("<hh", -ceiling, round(0.9 * ceiling)) * 120
+    else:
+        assert output == pcm
+    request = tts_client.audio.speech.with_streaming_response.create.call_args.kwargs
+    assert request["response_format"] == "wav"
+    assert request.get("extra_body") == ({"response_format": "pcm"} if raw_pcm else None)
+    assert not {"gain", "tts_gain_db", "tts_peak_limit_dbfs"} & request.keys()
+
+
+@pytest.mark.asyncio
+async def test_http_tts_output_gain_flushes_live_and_buffered_sentences_independently(
+    enhanced_handler, mock_info, mock_clients
+):
+    _, tts_client = mock_clients
+    enhanced_handler._tts_gain_db = 8
+    mock_info.tts[0].supports_synthesize_streaming = True
+    second_fetched = asyncio.Event()
+    hot, quiet = 30000, 2000
+
+    async def read_response(text):
+        if text.startswith("First"):
+            await asyncio.wait_for(second_fetched.wait(), 2)
+            sample = hot
+        else:
+            sample = quiet
+        # Each response fits inside the 120-frame lookahead, so all its output comes from the tail flush.
+        yield _pcm_wav_with_unbounded_sizes(struct.pack("<h", sample) * 96)
+        if sample == quiet:
+            second_fetched.set()
+
+    _mock_speech_response(tts_client, read_response)
+    assert await enhanced_handler.handle_event(SynthesizeStart(voice=SynthesizeVoice(name="alloy")).event())
+    with patch.object(
+        enhanced_handler, "_stream_audio_to_wyoming", wraps=enhanced_handler._stream_audio_to_wyoming
+    ) as play_buffered:
+        assert await enhanced_handler._process_ready_sentences(["First one.", "Second one."])
+        play_buffered.assert_awaited_once()
+    assert await enhanced_handler.handle_event(Event(type="synthesize-stop"))
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert [ev.type for ev in events] == [
+        "audio-start", "audio-chunk", "audio-chunk", "audio-stop", "synthesize-stopped"
+    ]
+    assert events[1].payload == struct.pack("<h", int(32768 * 10 ** (-1 / 20))) * 96
+    assert events[2].payload == struct.pack("<h", round(quiet * 10 ** (8 / 20))) * 96
+    assert [ev.data["timestamp"] for ev in events[1:4]] == [0, 4, 8]
 
 
 def _header_only_wav():

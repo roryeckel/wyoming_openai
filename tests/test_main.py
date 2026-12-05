@@ -70,6 +70,10 @@ INVALID_ENV_VALUES = [
     ("STT_TEMPERATURE", "hot", "--stt-temperature"),
     ("TTS_SPEED", "fast", "--tts-speed"),
     ("TTS_SPEED", "inf", "--tts-speed"),
+    ("TTS_GAIN_DB", "nan", "--tts-gain-db"),
+    ("TTS_GAIN_DB", "61", "--tts-gain-db"),
+    ("TTS_PEAK_LIMIT_DBFS", "inf", "--tts-peak-limit-dbfs"),
+    ("TTS_PEAK_LIMIT_DBFS", "0.1", "--tts-peak-limit-dbfs"),
     ("TTS_STREAMING_MIN_WORDS", "two", "--tts-streaming-min-words"),
     ("TTS_STREAMING_MAX_CHARS", "many", "--tts-streaming-max-chars"),
 ]
@@ -119,10 +123,26 @@ async def test_main_reads_numeric_settings_from_env(monkeypatch):
     monkeypatch.setenv("TTS_SPEED", "1.25")
     monkeypatch.setenv("STT_TEMPERATURE", "0.5")
     monkeypatch.setenv("TTS_STREAMING_MAX_CHARS", "120")
+    monkeypatch.setenv("TTS_GAIN_DB", "8")
+    monkeypatch.setenv("TTS_PEAK_LIMIT_DBFS", "-2.5")
 
     kwargs = await _run_main_and_capture_handler_kwargs(monkeypatch)
 
     assert (kwargs["tts_speed"], kwargs["stt_temperature"], kwargs["tts_streaming_max_chars"]) == (1.25, 0.5, 120)
+    assert (kwargs["tts_gain_db"], kwargs["tts_peak_limit_dbfs"]) == (8.0, -2.5)
+
+
+@pytest.mark.asyncio
+async def test_main_tts_gain_defaults_and_cli_override(monkeypatch):
+    defaults = await _run_main_and_capture_handler_kwargs(monkeypatch)
+    assert (defaults["tts_gain_db"], defaults["tts_peak_limit_dbfs"]) == (0.0, -1.0)
+
+    monkeypatch.setenv("TTS_GAIN_DB", "bad")
+    monkeypatch.setenv("TTS_PEAK_LIMIT_DBFS", "inf")
+    kwargs = await _run_main_and_capture_handler_kwargs(
+        monkeypatch, "--tts-gain-db", "6", "--tts-peak-limit-dbfs", "-3"
+    )
+    assert (kwargs["tts_gain_db"], kwargs["tts_peak_limit_dbfs"]) == (6.0, -3.0)
 
 
 @pytest.mark.asyncio
