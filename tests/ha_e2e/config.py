@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent.parent
@@ -38,6 +39,18 @@ RESET_COMMAND = (
     "docker compose -f docker-compose.speaches-cpu.yml -f docker-compose.e2e.yml "
     "-f docker-compose.ha-scripted.yml down -v"
 )
+
+
+# The live stack's settings (tests/ha_e2e/live), where the environment does not set them
+LIVE_ENV = {
+    "HA_E2E_BASE_URL": "http://127.0.0.1:8124",
+    "HA_E2E_SPEACHES_URL": "http://127.0.0.1:8010/v1",
+    "HA_E2E_STT_MODEL": "Systran/faster-distil-whisper-large-v3",
+    "HA_E2E_STATE_DIR": str(PACKAGE_DIR / ".state" / "live"),
+    "HA_E2E_ARTIFACT_DIR": str(PACKAGE_DIR / "artifacts"),
+    "HA_E2E_WYOMING_PORT": "10300",
+    "HA_E2E_HA_CONTAINER": "ha_live_homeassistant",
+}
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -115,3 +128,10 @@ def load_settings() -> HaE2ESettings:
         ha_container=_env_str("HA_E2E_HA_CONTAINER", DEFAULT_HA_CONTAINER),
         compose_files=COMPOSE_FILES,
     )
+
+
+def load_live_settings() -> HaE2ESettings:
+    """Build the live stack's settings: the environment's, then LIVE_ENV's."""
+
+    with mock.patch.dict(os.environ, {name: os.environ.get(name) or value for name, value in LIVE_ENV.items()}):
+        return load_settings()

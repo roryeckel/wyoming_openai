@@ -164,6 +164,7 @@ creates the draft release. Publishing that draft fires PyPI and Docker
 - **`compatibility.py`**: Provides `CustomAsyncOpenAI` class with backend detection and OpenAI API compatibility layer
 - **`__main__.py`**: Entry point with argument parsing and server initialization
 - **`utilities.py`**: Helper functions for audio processing and data handling
+- **`home_assistant.py`**: `HomeAssistantNames` keeps the names Home Assistant exposes to Assist current over one websocket connection, shared by every Wyoming connection, re-reading them when a registry changes; `utilities.build_prompt` turns names into the STT prompt
 - **`wav.py`**: WAV header parsing and `WavFramer`, which turns TTS response bytes into PCM
 - **`concurrency.py`**: `ConcurrencyLimit`, the server-wide STT and TTS request limits
 - **`const.py`**: Version constants and configuration
@@ -204,6 +205,7 @@ The server accepts both command-line arguments and environment variables. Key co
 - Voice configurations
 - Backend-specific settings (temperature, speed, etc.)
 - STT/TTS extra request body fields (`--stt-extra-body` / `--stt-realtime-extra-body` / `--tts-extra-body` / `--tts-realtime-extra-body`)
+- Names for the STT prompt: `transcript_names`/`transcript_terms` from `transcribe` (`--stt-transcript-names`), and Home Assistant names (`--stt-hass-*`), within `--stt-prompt-max-tokens` estimated tokens (0 for no limit)
 - Realtime transports for OpenAI models (`--stt-realtime-models` / `--tts-realtime-models`)
 
 ## Testing Strategy
@@ -213,6 +215,7 @@ Unit tests run in the default run, one module per area. The main ones:
 - `test_compatibility.py`: Backend compatibility
 - `test_utilities.py`: Helper functions
 - `test_wav.py`: WAV header parsing and framing
+- `test_home_assistant.py`: Home Assistant name reading (against a fake websocket server), ranking, and prompt building
 - `test_concurrency.py`: Request concurrency limits
 - `test_main.py`: CLI argument parsing and startup validation
 - `test_handler_workflows.py`: Whole STT and TTS workflows through the handler, with the backend mocked

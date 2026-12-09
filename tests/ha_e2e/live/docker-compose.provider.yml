@@ -26,6 +26,9 @@ services:
       WYOMING_LANGUAGES: en
       STT_OPENAI_KEY: ${HA_LIVE_STT_KEY:-}
       TTS_OPENAI_KEY: ${HA_LIVE_TTS_KEY:-}
+      # With HA_LIVE_HASS_TOKEN, the names this Home Assistant exposes to Assist bias STT; unset, names stay off
+      STT_HASS_URL: ${HA_LIVE_HASS_TOKEN:+http://homeassistant:8123}
+      STT_HASS_TOKEN: ${HA_LIVE_HASS_TOKEN:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 10300), 2).close()"]
       interval: 5s

@@ -450,6 +450,18 @@ def ensure_session(settings: HaE2ESettings) -> HaSession:
         rest.close()
 
 
+def create_long_lived_token(settings: HaE2ESettings, session: HaSession, lifespan_days: int = 1) -> str:
+    """Create a long-lived access token for the harness user, the administrator made during onboarding."""
+
+    ws = HaWsClient(settings, session.access_token)
+    try:
+        # Home Assistant rejects a client name the user already has a token under
+        name = f"ha-e2e-{secrets.token_hex(4)}"
+        return ws.command("auth/long_lived_access_token", client_name=name, lifespan=lifespan_days)
+    finally:
+        ws.close()
+
+
 def _wait_for_entry(rest: HaRestClient, entry_id: str, timeout: float = ENTRY_TIMEOUT_SECONDS) -> None:
     deadline = time.monotonic() + timeout
     last_state = "missing"

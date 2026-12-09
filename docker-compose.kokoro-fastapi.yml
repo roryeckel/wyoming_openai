@@ -10,6 +10,7 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       TTS_OPENAI_URL: http://kokoro:8880/v1
+      # TTS_OPENAI_KEY: ${TTS_OPENAI_KEY:-}  # Only for a server that checks one
       TTS_MODELS: "kokoro"
       TTS_BACKEND: "KOKORO_FASTAPI"
       # TTS_VOICES: "af_heart af_alloy af_aoede af_bella af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky am_adam am_echo am_eric am_fenrir am_liam am_michael am_onyx am_puck am_santa"
