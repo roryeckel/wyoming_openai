@@ -87,6 +87,16 @@ or request fields sent only to a backend. When unsure, label it: the run
 costs a few minutes. It can also be started by hand with
 `gh workflow run ha-scripted.yml --ref <branch>`.
 
+### Dependency updates
+
+Renovate (`renovate.json`) opens grouped PRs on Monday mornings, Central time,
+and tracks them on its Dependency Dashboard issue. Majors wait there for
+approval. Runtime dependencies, the Docker base image and the test stack
+images (the scripted Home Assistant version, Speaches) arrive with the
+`ha-scripted` label. A runtime update that changes what a backend receives or
+what Home Assistant sees still needs the live suite (see Live Testing) before
+merging. The live suite's `HA_LIVE_VERSION` is bumped by hand.
+
 ## Live Testing
 
 The live Home Assistant suite (`pytest -m ha_live`) runs Home Assistant's
