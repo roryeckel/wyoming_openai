@@ -219,6 +219,12 @@ sent over Wyoming, not the reconstructed true peak. Later resampling or
 re-encoding can change the peak again. This is not loudness normalization and
 cannot undo audio that was already clipped upstream.
 
+The gain helps most with a backend whose speech is quiet, with room below its
+peaks. OpenAI's Realtime speech can peak near full scale: one reply from
+`gpt-realtime-2.1-mini` peaked at about -2 dBFS, and at +8 dB the limiter
+reduced the gain for over half of that reply, so its RMS level rose about 5 dB
+instead of 8.
+
 ### Concurrency Limits
 
 `STT_CONCURRENT_REQUESTS` and `TTS_CONCURRENT_REQUESTS` limit how many requests the proxy has in flight at its backends at once. Each limit is shared by all Wyoming connections, so it protects a backend that can only do so much in parallel, such as one GPU. Both default to 3, and `0` means no limit. A request over the limit waits for a free slot, in the order the requests arrived, with no time limit. A limit set explicitly while its service is not configured is reported as unused at startup.
