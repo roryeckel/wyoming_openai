@@ -324,7 +324,7 @@ async def main():
         "--tts-gain-db",
         type=parse_finite_float,
         default=env_default("TTS_GAIN_DB") or 0.0,
-        help="HTTP TTS output gain in dB (-60 to 60; default 0 bypasses processing)",
+        help="TTS output gain in dB, for the speech API and Realtime (-60 to 60; default 0 bypasses processing)",
     )
     parser.add_argument(
         "--tts-peak-limit-dbfs",
@@ -445,8 +445,8 @@ async def main():
             "STT extra body is set but unused: every STT model is a Realtime model; use --stt-realtime-extra-body"
         )
     speech_api_tts_models = {*tts_models, *args.tts_streaming_models} - set(args.tts_realtime_models)
-    if args.tts_gain_db and not speech_api_tts_models:
-        _logger.warning("TTS output gain is set but unused: no HTTP TTS models are configured")
+    if args.tts_gain_db and not tts_requested:
+        _logger.warning("TTS output gain is set but unused: no TTS models are configured")
     if args.tts_extra_body and tts_requested and not speech_api_tts_models:
         _logger.warning(
             "TTS extra body is set but unused: every TTS model is a Realtime model; use --tts-realtime-extra-body"

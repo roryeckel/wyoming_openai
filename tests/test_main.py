@@ -783,6 +783,8 @@ async def test_main_realtime_tts_voice_filter_and_warnings(
             '{"lang_code":"en"}',
             "--tts-realtime-extra-body",
             '{"reasoning":{"effort":"low"}}',
+            "--tts-gain-db",
+            "6",
         ],
     )
 
@@ -795,8 +797,10 @@ async def test_main_realtime_tts_voice_filter_and_warnings(
     assert handler._tts_realtime_extra_body == {"reasoning": {"effort": "low"}}
     assert "Realtime TTS speed must be between" in caplog.text
     assert ("must implement /v1/realtime" in caplog.text) is expect_backend_warning
-    # Every TTS model is a Realtime one, so the speech API body goes unused
+    # Every TTS model is a Realtime one, so the speech API body goes unused, but not the output gain
     assert "TTS extra body is set but unused" in caplog.text
+    assert "TTS output gain is set but unused" not in caplog.text
+    assert handler._tts_gain_db == 6
 
 
 @pytest.mark.asyncio
@@ -835,13 +839,24 @@ async def test_main_allows_unused_tts_realtime_extra_body_in_stt_only_mode(monke
     monkeypatch.setattr(main_module.AsyncServer, "from_uri", staticmethod(lambda uri: _CapturingServer()))
     monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1", "--tts-realtime-extra-body", '{"model":"x"}']
+        sys,
+        "argv",
+        [
+            "wyoming_openai",
+            "--stt-models",
+            "whisper-1",
+            "--tts-realtime-extra-body",
+            '{"model":"x"}',
+            "--tts-gain-db",
+            "6",
+        ],
     )
 
     with caplog.at_level("WARNING"):
         await main()
 
     assert "TTS Realtime extra body is set but unused" in caplog.text
+    assert "TTS output gain is set but unused: no TTS models are configured" in caplog.text
 
 
 @pytest.mark.asyncio

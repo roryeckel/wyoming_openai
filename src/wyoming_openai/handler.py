@@ -290,7 +290,7 @@ class OpenAIEventHandler(AsyncEventHandler):
                 transcription settings.
             tts_speed (float | None): The speed for TTS, or None for default.
             tts_instructions (str | None): Optional instructions for TTS.
-            tts_gain_db (float): Output gain for HTTP TTS; zero bypasses processing.
+            tts_gain_db (float): Output gain for TTS audio, from the speech API and Realtime; zero bypasses processing.
             tts_peak_limit_dbfs (float): Sample-peak ceiling when output gain is enabled.
             tts_extra_body (dict[str, object] | None): Optional JSON body fields merged into TTS requests.
             tts_realtime_models (list[str] | set[str] | None): TTS models that synthesize over OpenAI Realtime.
@@ -1712,7 +1712,6 @@ class OpenAIEventHandler(AsyncEventHandler):
                     result.audio or b"",
                     self._get_tts_audio_format(voice),
                     sentences[i],
-                    apply_output_gain=not self._is_tts_voice_realtime(voice),
                 ),
                 name=f"{task_id}_playback",
             ):
@@ -2355,7 +2354,6 @@ class OpenAIEventHandler(AsyncEventHandler):
                     audio_format=self._get_tts_audio_format(voice),
                     text=text,
                     sentence=True,
-                    apply_output_gain=not self._is_tts_voice_realtime(voice),
                 ):
                     raise TtsStreamError("streaming its audio failed, as logged above", chunk_preview, voice.name)
                 _LOGGER.debug("Completed direct streaming for chunk: %s", chunk_preview)
@@ -2528,9 +2526,7 @@ class OpenAIEventHandler(AsyncEventHandler):
             truncate_for_log(spoken_text),
         )
 
-    async def _stream_audio_to_wyoming(
-        self, audio_data: bytes, audio_format: TtsAudioFormat, text: str = "", *, apply_output_gain: bool = False
-    ) -> bool:
+    async def _stream_audio_to_wyoming(self, audio_data: bytes, audio_format: TtsAudioFormat, text: str = "") -> bool:
         """
         Stream the buffered TTS response of a sentence to Wyoming, after the audio sent so far.
 
@@ -2538,7 +2534,6 @@ class OpenAIEventHandler(AsyncEventHandler):
             audio_data (bytes): Complete audio data to stream.
             audio_format (TtsAudioFormat): How the audio is framed, from `_get_tts_audio_format`.
             text (str): The text that was synthesized.
-            apply_output_gain (bool): Whether this response came from the HTTP speech endpoint.
 
         Returns:
             bool: True if the sentence was played or skipped, False on error.
@@ -2557,7 +2552,6 @@ class OpenAIEventHandler(AsyncEventHandler):
             audio_format=audio_format,
             text=text,
             sentence=True,
-            apply_output_gain=apply_output_gain,
         )
 
     async def _synthesize_non_streaming(self, text: str, voice: TtsVoiceModel) -> bool:
@@ -2676,7 +2670,6 @@ class OpenAIEventHandler(AsyncEventHandler):
                 audio_format=self._get_tts_audio_format(voice),
                 text=text,
                 sentence=False,
-                apply_output_gain=not self._is_tts_voice_realtime(voice),
             )
 
     async def _play_tts_audio(
@@ -2686,7 +2679,6 @@ class OpenAIEventHandler(AsyncEventHandler):
         audio_format: TtsAudioFormat,
         text: str,
         sentence: bool,
-        apply_output_gain: bool,
     ) -> bool:
         """
         Send the audio of one TTS response to Wyoming, as it arrives or from a buffered response.
@@ -2701,7 +2693,6 @@ class OpenAIEventHandler(AsyncEventHandler):
                 without audio is skipped and leaves the stream unopened for the next one, which may have
                 another audio format; a whole request still opens the stream when there is nothing to say
                 and fails without audio for speakable text.
-            apply_output_gain (bool): Whether this response came from the HTTP speech endpoint.
 
         Returns:
             bool: True if the audio was played or skipped, False on error. A stream left open by a failure
@@ -2712,7 +2703,7 @@ class OpenAIEventHandler(AsyncEventHandler):
 
         def apply_gain(audio_data: bytes) -> bytes:
             nonlocal limiter
-            if not audio_data or not apply_output_gain or not self._tts_gain_db:
+            if not audio_data or not self._tts_gain_db:
                 return audio_data
             if limiter is None:
                 limiter = PcmPeakLimiter(

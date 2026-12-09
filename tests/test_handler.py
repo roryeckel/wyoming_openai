@@ -4433,7 +4433,6 @@ async def realtime_tts(enhanced_handler, mock_info, mock_clients):
 @pytest.mark.asyncio
 async def test_realtime_tts_synthesize_flow(enhanced_handler, mock_clients, realtime_tts):
     """Test Realtime TTS sends an out-of-band response and forwards PCM without the speech API."""
-    enhanced_handler._tts_gain_db = 8  # HTTP output gain must not touch Realtime PCM.
     _, tts_client = mock_clients
     connection, manager = realtime_tts(_realtime_tts_events())
 
@@ -4475,6 +4474,65 @@ async def test_realtime_tts_synthesize_flow(enhanced_handler, mock_clients, real
     # The closing handshake runs in the background so it cannot delay the end of the audio stream
     await enhanced_handler._drain_background_tasks()
     assert manager.exited is True
+
+
+def _realtime_tts_pcm_events(pcm, spoken_text):
+    """Build the server events of one Realtime TTS response of `pcm`, in two deltas split inside a sample."""
+    return [
+        _FakeRealtimeServerEvent("response.output_audio.delta", delta=base64.b64encode(pcm[:7]).decode()),
+        _FakeRealtimeServerEvent("response.output_audio.delta", delta=base64.b64encode(pcm[7:]).decode()),
+        _FakeRealtimeServerEvent("response.output_audio_transcript.done", transcript=spoken_text),
+        _FakeRealtimeServerEvent("response.done", response=Mock(status="completed")),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_realtime_tts_output_gain_limits_a_whole_synthesis(enhanced_handler, realtime_tts):
+    """Test the output gain and its ceiling apply to Realtime PCM, as to the speech API's."""
+    enhanced_handler._tts_gain_db = 8
+    realtime_tts(_realtime_tts_pcm_events(struct.pack("<h", 30000) * 96, "Hello world"))
+
+    assert await enhanced_handler.handle_event(
+        Event(type="synthesize", data={"text": "Hello world", "voice": {"name": "alloy"}})
+    )
+
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert [event.type for event in events] == ["audio-start", "audio-chunk", "audio-stop"]
+    assert (events[0].data["rate"], events[0].data["width"], events[0].data["channels"]) == (24000, 2, 1)
+    assert events[1].payload == struct.pack("<h", int(32768 * 10 ** (-1 / 20))) * 96
+    assert events[2].data["timestamp"] == 4
+
+
+@pytest.mark.asyncio
+async def test_realtime_tts_output_gain_applies_to_live_and_buffered_sentences(
+    enhanced_handler, mock_info, realtime_tts
+):
+    """Test each Realtime sentence, played as it arrives or after buffering, gets the gain and its own limiter."""
+    enhanced_handler._tts_gain_db = 8
+    mock_info.tts[0].supports_synthesize_streaming = True
+    hot, quiet = 30000, 2000
+    realtime_tts.each(
+        [
+            _realtime_tts_pcm_events(struct.pack("<h", hot) * 96, "First one."),
+            _realtime_tts_pcm_events(struct.pack("<h", quiet) * 96, "Second one."),
+        ]
+    )
+
+    assert await enhanced_handler.handle_event(SynthesizeStart(voice=SynthesizeVoice(name="alloy")).event())
+    with patch.object(
+        enhanced_handler, "_stream_audio_to_wyoming", wraps=enhanced_handler._stream_audio_to_wyoming
+    ) as play_buffered:
+        assert await enhanced_handler._process_ready_sentences(["First one.", "Second one."])
+        play_buffered.assert_awaited_once()
+    assert await enhanced_handler.handle_event(Event(type="synthesize-stop"))
+
+    events = [call.args[0] for call in enhanced_handler.write_event.call_args_list]
+    assert [ev.type for ev in events] == [
+        "audio-start", "audio-chunk", "audio-chunk", "audio-stop", "synthesize-stopped"
+    ]
+    assert events[1].payload == struct.pack("<h", int(32768 * 10 ** (-1 / 20))) * 96
+    assert events[2].payload == struct.pack("<h", round(quiet * 10 ** (8 / 20))) * 96
+    assert [ev.data["timestamp"] for ev in events[1:4]] == [0, 4, 8]
 
 
 @pytest.mark.asyncio

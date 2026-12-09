@@ -183,7 +183,7 @@ In addition to using command-line arguments, you can configure the Wyoming OpenA
 | `--tts-backend`                         | `TTS_BACKEND`                              | None (autodetected)                           | Enable unofficial API feature sets.          |
 | `--tts-speed`                           | `TTS_SPEED`                                | None (autodetected)                           | Speed of the TTS output (ranges from 0.25 to 4.0; capped at 1.5 for `TTS_REALTIME_MODELS`). |
 | `--tts-instructions`                    | `TTS_INSTRUCTIONS`                         | None                                          | Optional instructions for TTS requests (Control the voice).    |
-| `--tts-gain-db`                         | `TTS_GAIN_DB`                              | 0                                             | Output gain for HTTP TTS, from -60 to +60 dB. Zero bypasses processing. |
+| `--tts-gain-db`                         | `TTS_GAIN_DB`                              | 0                                             | Output gain for TTS, from the speech API and Realtime alike, from -60 to +60 dB. Zero bypasses processing. |
 | `--tts-peak-limit-dbfs`                 | `TTS_PEAK_LIMIT_DBFS`                      | -1                                            | Maximum digital sample peak with nonzero `TTS_GAIN_DB`, from -60 to 0 dBFS. The default is 1 dB below clipping. |
 | `--tts-extra-body`                      | `TTS_EXTRA_BODY`                           | None                                          | JSON object merged into the TTS request body via `extra_body` for backend-specific fields. Audio settings such as `response_format`, `speed`, and `instructions` may override top-level values, but `stream` and `stream_format` are rejected. |
 | `--tts-streaming-models`                | `TTS_STREAMING_MODELS`                     | None                                          | Space-separated list of TTS models to enable incremental streaming via [yasbd](https://github.com/speedyk-005/yasbd-lib) sentence chunking that powers the TTS streaming pipeline (e.g. `gpt-4o-mini-tts`) with up to three concurrent synthesis requests across all connections by default (see `TTS_CONCURRENT_REQUESTS`). |
@@ -209,15 +209,15 @@ The proxy does not transcode TTS audio, other than converting WAV files with 32-
 
 `TTS_VOICE_LABELS` must be a valid JSON object whose values are non-empty strings. Wyoming clients such as Home Assistant show a voice's description in their voice picker, and this proxy uses the voice name as the description by default (for example `af_heart`). A label replaces the description (for example `Heart`) of the matching voice, whether the voice comes from `TTS_VOICES` or from the backend's voice list. The voice name that clients send back, and the name sent to the backend, do not change. A label is matched against the voice name first and then against the backend's voice name: when several TTS models offer the same voice, the voices are named like `af_heart (tts-1)`, so `{"af_heart": "Heart"}` labels all of them and keeps the model suffix so they stay distinguishable (`Heart (tts-1)`, `Heart (tts-1-hd)`), while `{"af_heart (tts-1)": "Heart (fast)"}` labels only that one, exactly as written. Surrounding whitespace in voice names and labels is ignored. A label that matches no voice is logged as a warning and ignored.
 
-For a quiet fixed-volume speaker, try `--tts-gain-db 6` (or `TTS_GAIN_DB=6`)
-on the proxy. The gain is applied to HTTP speech audio, not sent to the
-provider or applied to Realtime. The limiter uses up to 5 ms of lookahead per
-response, including each streamed sentence, without waiting for the whole
-response. Leave `TTS_PEAK_LIMIT_DBFS` at its default unless you need a different
-ceiling. It caps the digital sample peak sent over Wyoming, not the
-reconstructed true peak. Later resampling or re-encoding can change the
-peak again. This is not loudness normalization and cannot undo audio that
-was already clipped upstream.
+For a quiet fixed-volume speaker, try `--tts-gain-db 6` (or `TTS_GAIN_DB=6`) on
+the proxy. The gain is applied to the speech the proxy sends over Wyoming, from
+the speech API and Realtime alike, and is not sent to the provider. The limiter
+uses up to 5 ms of lookahead per response, including each streamed sentence,
+without waiting for the whole response. Leave `TTS_PEAK_LIMIT_DBFS` at its
+default unless you need a different ceiling. It caps the digital sample peak
+sent over Wyoming, not the reconstructed true peak. Later resampling or
+re-encoding can change the peak again. This is not loudness normalization and
+cannot undo audio that was already clipped upstream.
 
 ### Concurrency Limits
 
