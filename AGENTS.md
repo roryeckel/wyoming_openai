@@ -95,7 +95,9 @@ approval. Runtime dependencies, the Docker base image and the test stack
 images (the scripted Home Assistant version, Speaches) arrive with the
 `ha-scripted` label. A runtime update that changes what a backend receives or
 what Home Assistant sees still needs the live suite (see Live Testing) before
-merging. The live suite's `HA_LIVE_VERSION` is bumped by hand.
+merging. The Speaches bump also moves the live stack's and the example
+compose files' Speaches images, which CI does not run. The live suite's
+`HA_LIVE_VERSION` is bumped by hand.
 
 ## Live Testing
 

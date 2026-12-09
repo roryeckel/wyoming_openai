@@ -94,6 +94,7 @@
         "ha_version:[ \\t]*\\r?\\n(?:[ \\t]+\\w+:[^\\n]*\\n)*?[ \\t]+default:[ \\t]*\"(?<currentValue>20\\d{2}\\.\\d{1,2}\\.\\d+)\""
       ],
       "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
       "depNameTemplate": "ghcr.io/home-assistant/home-assistant"
     }
   ],
