@@ -1,0 +1,107 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "timezone": "America/Chicago",
+  "schedule": ["* 6-11 * * 1"],
+  "extends": [":dependencyDashboard"],
+  "rangeStrategy": "replace",
+  "minimumReleaseAge": "3 days",
+  "labels": ["dependencies"],
+  "prHeader": "## Summary\n\nDependency update by Renovate; the table below lists each package and version.",
+  "packageRules": [
+    {
+      "description": "Runtime dependencies change what Home Assistant and the backends see, so the scripted suite runs on them",
+      "matchDatasources": ["pypi"],
+      "matchDepTypes": ["project.dependencies"],
+      "groupName": "Python runtime (non-major)",
+      "addLabels": ["ha-scripted"],
+      "prBodyNotes": [
+        "An `openai`, `websockets` or `wyoming` update can change what a backend receives or what Home Assistant sees. When its release notes say so, AGENTS.md, Live Testing, asks for the live Home Assistant suite (`pytest -m ha_live`) before merging."
+      ]
+    },
+    {
+      "description": "The Docker base image goes with the runtime dependencies",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["python"],
+      "groupName": "Python runtime (non-major)",
+      "addLabels": ["ha-scripted"]
+    },
+    {
+      "description": "Dev tools, the build backend and GitHub Actions share a weekly PR",
+      "matchDatasources": ["pypi"],
+      "matchDepTypes": ["project.optional-dependencies", "build-system.requires"],
+      "groupName": "Dev and CI tooling (non-major)"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "Dev and CI tooling (non-major)"
+    },
+    {
+      "description": "The Home Assistant and Speaches images the scripted suite runs against",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/home-assistant/home-assistant", "ghcr.io/speaches-ai/speaches"],
+      "groupName": "Test stack images",
+      "addLabels": ["ha-scripted"]
+    },
+    {
+      "description": "Speaches tags look like 0.9.0-rc.3-cuda: move through release candidates to the final release, keeping cuda and cpu apart",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/speaches-ai/speaches"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-rc\\.(?<prerelease>\\d+))?-(?<compatibility>cuda|cpu)$"
+    },
+    {
+      "description": "ghcr.io gives no release timestamps, so a required release age would hold these images forever",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The custom manager below owns the scripted Home Assistant version; the live suite's HA_LIVE_VERSION stays manual because CI never runs it",
+      "matchManagers": ["docker-compose"],
+      "matchPackageNames": ["ghcr.io/home-assistant/home-assistant"],
+      "enabled": false
+    },
+    {
+      "description": "Python 3.14 is a manual decision: the base image stays within the 3.12-3.13 support matrix",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["python"],
+      "allowedVersions": "<3.14"
+    },
+    {
+      "description": "CI Python versions follow the support matrix by hand, like the classifiers",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchDepNames": ["python"],
+      "enabled": false
+    },
+    {
+      "description": "Majors need a decision, not an opened PR",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "groupName": null
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "The Home Assistant version the scripted suite defaults to, pinned in workflows, compose, test config and docs",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/(?:ha-scripted|bump-version|draft-release)\\.yml$/",
+        "/^docker-compose\\.ha-scripted\\.yml$/",
+        "/^tests/ha_e2e/config\\.py$/",
+        "/^tests/README\\.md$/"
+      ],
+      "matchStrings": [
+        "(?:HA_VERSION|ha_version)\\b[^\\n]*?['\"`:-](?<currentValue>20\\d{2}\\.\\d{1,2}\\.\\d+)",
+        "ha_version:[ \\t]*\\r?\\n(?:[ \\t]+\\w+:[^\\n]*\\n)*?[ \\t]+default:[ \\t]*\"(?<currentValue>20\\d{2}\\.\\d{1,2}\\.\\d+)\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+      "depNameTemplate": "ghcr.io/home-assistant/home-assistant"
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": ["at any time"],
+    "dependencyDashboardApproval": false,
+    "groupName": null
+  }
+}

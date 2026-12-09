@@ -5,7 +5,8 @@
 #   docker compose -f docker-compose.speaches-cpu.yml -f docker-compose.e2e.yml \
 #     -f docker-compose.ha-scripted.yml up -d
 #
-# Pin Home Assistant with HA_VERSION (defaults to the 2026.10 line):
+# Pin Home Assistant with HA_VERSION (the default is in the image tag below,
+# which Renovate keeps current):
 #
 #   HA_VERSION=2026.9.0 docker compose ... up -d
 #
