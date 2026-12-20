@@ -7,6 +7,7 @@ import math
 import re
 import struct
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from enum import Enum
 from io import BytesIO
 from typing import TypeGuard
@@ -20,6 +21,7 @@ from .const import (
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MIN_SPEED,
 )
+from .whisper_tokens import count_whisper_tokens
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -354,41 +356,52 @@ NameGroup = tuple[str, ...]
 # A prefix that already ends a sentence or a list, in ASCII or full-width punctuation, is not given another period
 _PROMPT_PREFIX_ENDINGS = (".", ":", ",", ";", "!", "?", "。", "．", "：", "，", "、", "；", "！", "？")
 _WHITESPACE = re.compile(r"\s+")
-# The pieces a prompt is counted in: a word of Latin letters, whitespace, or any other character on its own
-_PROMPT_TOKEN_PIECES = re.compile(
-    r"(?P<latin>[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]+)|(?P<space>\s+)|(?P<other>.)",
-    re.DOTALL,
-)
-# What estimate_prompt_tokens() counts for each piece, in tenths of a token. They were fitted to what Whisper's
-# multilingual tokenizer makes of 240,000 entity names in 42 languages, from Home Assistant's own translations, in
-# their own case, Title Case and capitals, so that a prompt filled to the default budget of 200 stays within Whisper's
-# 223 tokens. The scripts outside those languages count their UTF-8 bytes, except Arabic and Thai, whose rates come from
-# a few dozen names
-_LATIN_WORD = 7
-_LATIN_WORD_LETTERS = 5  # A word of up to this many letters is usually a single token, as most English words are
-_LATIN_LETTER_BEYOND = 7
-_LATIN_ACCENTED_LETTER = 15
-_LATIN_CAPITAL = 1  # At the start of a word, which is also in the rate of the word
-_LATIN_CAPITAL_INSIDE = 5  # Words in capitals are split into more tokens
-_ASCII_DIGIT_OR_PUNCTUATION = 20
-_SCRIPT_CHARACTERS = (
-    # (first, after the last, tenths of a token). A capital inside a word counts its UTF-8 bytes instead
-    (0x0370, 0x0400, 8),  # Greek
-    (0x0400, 0x0460, 5),  # Cyrillic, but those below
-    (0x0530, 0x0590, 15),  # Armenian
-    (0x0590, 0x0700, 8),  # Hebrew and Arabic
-    (0x0E00, 0x0E80, 10),  # Thai
-    (0x1F00, 0x2000, 8),  # Greek Extended
-    (0x3040, 0x3100, 11),  # Hiragana and katakana
-    (0x3400, 0xA000, 16),  # Chinese characters
-    (0xAC00, 0xD7B0, 11),  # Hangul
-)
-# Cyrillic letters of Serbian, Macedonian and Belarusian, anywhere in a word
-_RARE_CYRILLIC = frozenset("ЂЃЅЈЉЊЋЌЎЏђѓѕјљњћќўџ")
-_RARE_CYRILLIC_LETTER = 15
-_OTHER_BYTE = 10  # Whisper's tokenizer never makes more tokens than a text has UTF-8 bytes
 # OpenAI rejects a whole transcription request, or session update, with a keyword that holds one of these
 _KEYWORD_REJECTED_CHARACTERS = re.compile(r"[<>\r\n]")
+
+
+class PromptUnit(Enum):
+    """What a prompt budget counts; the value is how a log names it."""
+
+    CHARS = "characters"
+    WHISPER_TOKENS = "Whisper tokens"
+
+
+@dataclass(frozen=True)
+class PromptBudget:
+    """
+    How much the names may bring the STT prompt to: a limit in characters, which mean the same for every model, or in
+    the tokens multilingual Whisper makes of the prompt (see whisper_tokens), for the model whose prompt is cut at 223
+    of them. A limit of 0 sets none. The proxy does not know a model's tokenizer, so it has no limit of its own:
+    without a budget, no names are added.
+    """
+
+    unit: PromptUnit
+    limit: int
+
+    def prompt_cost(self, prompt: str) -> int:
+        """What a whole prompt takes. Whisper puts a space before its prompt, which counts with the first word."""
+        return len(prompt) if self.unit is PromptUnit.CHARS else count_whisper_tokens(f" {prompt}")
+
+    def head_cost(self, head: str) -> int:
+        """What is taken before the first name, by a prefix as _prompt_head() returns it."""
+        if self.unit is PromptUnit.CHARS:
+            # Without a prefix, the first name has no space before it, which name_cost() counts for every name
+            return len(head) if head else -1
+        return count_whisper_tokens(f" {head}") if head else 0
+
+    def name_cost(self, name: str) -> int:
+        """What a name adds to the prompt, with the space before it and the "," or "." after it."""
+        return _part_cost(f" {name},", self.unit is PromptUnit.WHISPER_TOKENS)
+
+    @property
+    def min_name_cost(self) -> int:
+        """The least a name can take: a single character, with what goes around it."""
+        return self.name_cost("a")
+
+
+def _part_cost(part: str, whisper_tokens: bool) -> int:
+    return count_whisper_tokens(part) if whisper_tokens else len(part)
 
 
 def clean_name(name: object) -> str | None:
@@ -396,53 +409,6 @@ def clean_name(name: object) -> str | None:
     if not isinstance(name, str):
         return None
     return _WHITESPACE.sub(" ", name).strip() or None
-
-
-def _estimate_tenths(text: str) -> int:
-    tenths = 0
-    inside_word = False
-    for piece in _PROMPT_TOKEN_PIECES.finditer(text):
-        if word := piece.group("latin"):
-            tenths += _LATIN_WORD + _LATIN_LETTER_BEYOND * max(0, len(word) - _LATIN_WORD_LETTERS)
-            tenths += _LATIN_ACCENTED_LETTER * sum(not character.isascii() for character in word)
-            tenths += _LATIN_CAPITAL * word[0].isupper()
-            tenths += _LATIN_CAPITAL_INSIDE * sum(character.isupper() for character in word[1:])
-        elif space := piece.group("space"):
-            # A space joins the word after it, as in Whisper's tokenizer, and other whitespace counts its bytes
-            tenths += _OTHER_BYTE * (len(space.encode("utf-8")) - space.endswith(" "))
-        elif (other := piece.group("other")).isascii():
-            tenths += _ASCII_DIGIT_OR_PUNCTUATION
-        else:
-            tenths += _script_tenths(other, inside_word)
-        inside_word = piece.group("latin") is not None or piece.group().isalpha()
-    return tenths
-
-
-def _script_tenths(character: str, inside_word: bool) -> int:
-    if character in _RARE_CYRILLIC:
-        return _RARE_CYRILLIC_LETTER
-    if not (inside_word and character.isupper()):
-        code = ord(character)
-        for first, after_last, tenths in _SCRIPT_CHARACTERS:
-            if first <= code < after_last:
-                return tenths
-    return _OTHER_BYTE * len(character.encode("utf-8"))
-
-
-def estimate_prompt_tokens(text: str) -> int:
-    """
-    An estimate of how many tokens Whisper's tokenizer makes of a prompt, from the kinds of characters in it: a word of
-    Latin letters by its length, as a short one is usually a single token, and a character of another script at a rate
-    for that script. Capitals count more. The rates err high, so that a prompt filled to the default budget usually
-    stays within Whisper's 223 tokens. It is not an upper bound: names unlike the ones the rates were fitted to, such as
-    many rare first names, can take more. Other models' tokenizers make more or fewer tokens of the same text.
-    """
-    return -(-_estimate_tenths(text) // 10)
-
-
-_SEPARATOR_TENTHS = 2 * 10  # ", " after a name
-# The least a name can take in the prompt: one character of the cheapest script, and the separator after it
-_MIN_NAME_TENTHS = 5 + _SEPARATOR_TENTHS
 
 
 def _prompt_head(prefix: str | None) -> str:
@@ -453,81 +419,85 @@ def _prompt_head(prefix: str | None) -> str:
     return head
 
 
-def prompt_has_room_for_names(prefix: str | None, max_tokens: int) -> bool:
-    """Whether the prefix leaves room in max_tokens estimated tokens for at least one name; always, when it is 0."""
-    return not max_tokens or _estimate_tenths(_prompt_head(prefix)) + _MIN_NAME_TENTHS <= max_tokens * 10
+def prompt_has_room_for_names(prefix: str | None, budget: PromptBudget) -> bool:
+    """Whether the prefix leaves room in the budget for at least one name; always, when it has no limit."""
+    return not budget.limit or budget.head_cost(_prompt_head(prefix)) + budget.min_name_cost <= budget.limit
 
 
 @functools.lru_cache(maxsize=8192)
-def _name_cost(name: str) -> tuple[str, int] | None:
+def _name_cost(name: str, whisper_tokens: bool) -> tuple[str, int] | None:
     """
-    A name cleaned for the prompt and its estimated tenths of a token with the separator after it, or None when it is
-    blank. The same names come with every transcription, so each is cleaned and estimated once.
+    A name cleaned for the prompt and what it takes of a budget in Whisper tokens, or in characters, as
+    PromptBudget.name_cost() counts it, or None when it is blank. The same names come with every transcription, so
+    each is cleaned and counted once.
     """
     cleaned = clean_name(name)
     if cleaned is None:
         return None
-    return cleaned, _estimate_tenths(cleaned) + _SEPARATOR_TENTHS
+    return cleaned, _part_cost(f" {cleaned},", whisper_tokens)
 
 
-def build_prompt(prefix: str | None, groups: Iterable[NameGroup], max_tokens: int) -> str | None:
+def build_prompt(prefix: str | None, groups: Iterable[NameGroup], budget: PromptBudget) -> str | None:
     """
-    The STT prompt: the prefix (STT_PROMPT) first, then the name groups that fit in max_tokens estimated tokens (see
-    estimate_prompt_tokens), or every group when max_tokens is 0, in the form "<prefix>. Name1, Name2.". A group goes
-    in whole or not at all; one that does not fit is left out, and a later, shorter one can still take the room left.
-    Names already added, compared case-insensitively, are skipped. The prefix is never shortened, and when no names
-    fit, or there are none, the prompt is the prefix exactly as given.
+    The STT prompt: the prefix (STT_PROMPT) first, then the name groups that fit in the budget, or every group when it
+    has no limit, in the form "<prefix>. Name1, Name2.". A group goes in whole or not at all; one that does not fit is
+    left out, and a later, shorter one can still take the room left. Names already added, compared case-insensitively,
+    are skipped. The prefix is never shortened, and when no names fit, or there are none, the prompt is the prefix
+    exactly as given.
     """
     head = _prompt_head(prefix)
-    chosen = select_names(groups, max_tokens, used_tenths=_estimate_tenths(head))
-    if not chosen:
-        return prefix
-    return _join_prompt(head, chosen)
+    chosen = _select_groups(groups, budget, used=budget.head_cost(head))
+    while chosen:
+        prompt = _join_prompt(head, [name for group in chosen for name in group])
+        if not budget.limit or budget.prompt_cost(prompt) <= budget.limit:
+            return prompt
+        # Each name was counted with a "," after it. The "." that ends the list instead can make a token more of the
+        # last name's own punctuation, so the whole prompt has the last word
+        chosen.pop()
+    return prefix
 
 
-def build_keywords(groups: Iterable[NameGroup], max_tokens: int) -> list[str]:
+def build_keywords(groups: Iterable[NameGroup], budget: PromptBudget) -> list[str]:
     """
-    The `keywords` of an OpenAI transcription: the names of the groups that fit in max_tokens estimated tokens, or of
-    every group when max_tokens is 0, picked as build_prompt picks them, without the characters OpenAI rejects the
-    whole request for: angle brackets and line breaks.
+    The `keywords` of an OpenAI transcription: the names of the groups that fit in the budget, or of every group when
+    it has no limit, picked and counted as build_prompt does for a prompt without a prefix, without the characters
+    OpenAI rejects the whole request for: angle brackets and line breaks.
     """
     safe_groups = (
         tuple(_KEYWORD_REJECTED_CHARACTERS.sub(" ", name) for name in group if isinstance(name, str))
         for group in groups
     )
-    return select_names(safe_groups, max_tokens)
+    return [name for group in _select_groups(safe_groups, budget, used=budget.head_cost("")) for name in group]
 
 
-def select_names(groups: Iterable[NameGroup], max_tokens: int, used_tenths: int = 0) -> list[str]:
+def _select_groups(groups: Iterable[NameGroup], budget: PromptBudget, used: int) -> list[list[str]]:
     """
-    The names of the groups that fit in max_tokens estimated tokens, of which used_tenths tenths are already taken, in
-    order; a max_tokens of 0 sets no limit. A group goes in whole or not at all; one that does not fit is left out, and
-    a later, shorter one can still take the room left. Names already chosen, compared case-insensitively, are skipped.
+    The names of the groups that fit in the budget, of which used is already taken, in order and by group. A group
+    goes in whole or not at all; one that does not fit is left out, and a later, shorter one can still take the room
+    left. Names already chosen, compared case-insensitively, are skipped.
     """
-    # In tenths of a token: rounding each name up would waste half a token on each. The sum of the parts covers the
-    # joined prompt: each name adds its own estimate, and two tokens for the ", " after it, which also covers the "."
-    # that ends the list and the space between the prefix and the names
-    tenths = used_tenths
-    max_tenths = max_tokens * 10
+    limit = budget.limit
+    min_name_cost = budget.min_name_cost
+    whisper_tokens = budget.unit is PromptUnit.WHISPER_TOKENS
     seen: set[str] = set()
-    chosen: list[str] = []
+    chosen: list[list[str]] = []
     for group in groups:
-        if max_tokens and max_tenths - tenths < _MIN_NAME_TENTHS:
+        if limit and limit - used < min_name_cost:
             break  # No name fits in what is left
         unique: dict[str, tuple[str, int]] = {}
         for name in group:
-            if isinstance(name, str) and (named := _name_cost(name)) is not None:
+            if isinstance(name, str) and (named := _name_cost(name, whisper_tokens)) is not None:
                 if (key := named[0].casefold()) not in seen:
                     unique.setdefault(key, named)
         if not unique:
             continue
-        cost = sum(name_tenths for _, name_tenths in unique.values())
-        if max_tokens and tenths + cost > max_tenths:
+        cost = sum(name_cost for _, name_cost in unique.values())
+        if limit and used + cost > limit:
             # In order, so the most useful names are kept and the names are the same for the same groups
             continue
-        tenths += cost
+        used += cost
         seen.update(unique)
-        chosen.extend(name for name, _ in unique.values())
+        chosen.append([name for name, _ in unique.values()])
     return chosen
 
 

@@ -14,6 +14,9 @@ services:
       STT_STREAMING_MODELS: "gpt-transcribe"
       STT_REALTIME_MODELS: "gpt-live-transcribe gpt-realtime-whisper"
       STT_BACKEND: "OPENAI"
+      # How much the names may add to the STT prompt or keywords, which is required for any to be added. For a
+      # Whisper model, set STT_PROMPT_MAX_WHISPER_TOKENS instead
+      STT_PROMPT_MAX_CHARS: "1000"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
       STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}

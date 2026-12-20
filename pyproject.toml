@@ -105,3 +105,7 @@ exclude = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["wyoming_openai", "ha_e2e"]
+
+[tool.setuptools.package-data]
+# Whisper's vocabulary, which whisper_tokens.py counts prompt tokens with, and its license
+wyoming_openai = ["assets/*"]

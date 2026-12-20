@@ -71,9 +71,9 @@ OPENAI_SPEECH_ONLY_TTS_VOICES = tuple(
 
 # Biasing STT toward names: those a client sends with transcribe, and those Home Assistant exposes to Assist.
 # Whisper keeps at most 223 prompt tokens and drops the start of a longer prompt, which holds STT_PROMPT and the most
-# useful names. The budget is in estimated tokens (see utilities.estimate_prompt_tokens), which were fitted so that a
-# prompt of 200 of them usually stays within that limit. wyoming-faster-whisper uses the same 200-token default
-DEFAULT_STT_PROMPT_MAX_TOKENS = 200
+# useful names; a budget in Whisper tokens (see utilities.PromptBudget) is checked against this, and one in characters
+# is not. The proxy has no default budget, since the right one depends on a model it only knows by name
+WHISPER_MAX_PROMPT_TOKENS = 223
 HASS_REQUEST_TIMEOUT = 10.0  # Seconds to connect to Home Assistant, or to read the names from it
 HASS_CLOSE_TIMEOUT = 2.0  # Seconds to wait for Home Assistant to close the websocket, so it cannot hold up shutdown
 HASS_RETRY_SECONDS = 30.0  # Seconds before connecting to Home Assistant again after the connection failed

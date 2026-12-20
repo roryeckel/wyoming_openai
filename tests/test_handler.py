@@ -49,11 +49,12 @@ from wyoming_openai.handler import (
     _SynthesisState,
 )
 from wyoming_openai.utilities import (
+    PromptBudget,
+    PromptUnit,
     RealtimeAudioConverter,
     decode_pcm_samples,
     downmix_pcm_samples,
     encode_pcm16_samples,
-    estimate_prompt_tokens,
 )
 from wyoming_openai.wav import WAVE_FORMAT_PCM, TtsAudioFormat, WavFramer, WavHeader, parse_wav_header
 
@@ -932,6 +933,7 @@ def enhanced_handler(mock_info, mock_clients, dummy_reader_writer):
         tts_client=tts_client,
         stt_temperature=0.5,
         stt_prompt="Test prompt",
+        stt_prompt_budget=PromptBudget(PromptUnit.CHARS, 500),
         tts_speed=1.0,
         tts_instructions="Test instructions",
     )
@@ -10190,6 +10192,48 @@ async def test_http_transcription_without_names_sends_stt_prompt_as_given(enhanc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_name", "backend"), [("whisper-1", OpenAIBackend.SPEACHES), ("gpt-transcribe", OpenAIBackend.OPENAI)]
+)
+async def test_http_transcription_adds_no_names_without_a_budget(
+    enhanced_handler, mock_info, mock_clients, model_name, backend
+):
+    """Test no limit is assumed for the names: without one, neither the prompt nor the keywords get any."""
+    stt_client, _ = mock_clients
+    stt_client.backend = backend
+    mock_info.asr[0].models[0].name = model_name
+    enhanced_handler._stt_prompt_budget = None
+    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._hass_names = _StubHassNames(HASS_NAMES)
+    stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
+
+    transcribe = {"name": model_name, "transcript_names": ["Rory"]}
+    assert await enhanced_handler.handle_event(Event(type="transcribe", data=transcribe))
+    await _stream_audio(enhanced_handler)
+
+    call_args = stt_client.audio.transcriptions.create.call_args.kwargs
+    assert call_args["prompt"] == "Test prompt"
+    assert call_args["keywords"] is omit
+
+
+@pytest.mark.asyncio
+async def test_http_transcription_counts_the_names_in_whisper_tokens(enhanced_handler, mock_info, mock_clients):
+    """Test a budget in Whisper tokens fills the prompt to what Whisper makes of it, with the space before it."""
+    stt_client, _ = mock_clients
+    mock_info.asr[0].models[0].name = "whisper-1"
+    enhanced_handler._hass_names = _StubHassNames(HASS_NAMES)
+
+    # " Test prompt. Kitchen, Ecobee, Thermostat." is 11 Whisper tokens, and without the group of two 5
+    enhanced_handler._stt_prompt_budget = PromptBudget(PromptUnit.WHISPER_TOKENS, 11)
+    call_args = await _transcribe_over_http(enhanced_handler, stt_client, "whisper-1")
+    assert call_args["prompt"] == "Test prompt. Kitchen, Ecobee, Thermostat."
+
+    enhanced_handler._stt_prompt_budget = PromptBudget(PromptUnit.WHISPER_TOKENS, 10)
+    call_args = await _transcribe_over_http(enhanced_handler, stt_client, "whisper-1")
+    assert call_args["prompt"] == "Test prompt. Kitchen."
+
+
+@pytest.mark.asyncio
 async def test_transcribe_names_and_terms_come_before_home_assistant_names(enhanced_handler, mock_info, mock_clients):
     """Test transcript_names, then transcript_terms, are added ahead of the Home Assistant names, without repeats."""
     stt_client, _ = mock_clients
@@ -10212,9 +10256,8 @@ async def test_transcribe_names_are_used_without_home_assistant(enhanced_handler
     stt_client, _ = mock_clients
     mock_info.asr[0].models[0].name = "whisper-1"
     enhanced_handler._stt_transcript_names = True
-    # Room for "Test prompt." and Ecobee with its separator, but not for Rory after it
-    budget = estimate_prompt_tokens("Test prompt. Ecobee, ")
-    enhanced_handler._stt_prompt_max_tokens = budget
+    # Room for "Test prompt. Ecobee.", but not for Rory after it
+    enhanced_handler._stt_prompt_budget = PromptBudget(PromptUnit.CHARS, len("Test prompt. Ecobee."))
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
 
     transcribe = {"name": "whisper-1", "transcript_names": ["Ecobee", "Rory"]}
@@ -10366,6 +10409,9 @@ async def test_a_transcribe_with_other_names_during_a_realtime_recording_is_repo
         ("voxtral-mini-latest", None),
         ("gpt-live-transcribe", {"keywords": ["Fixed"]}),
         ("gpt-4o-transcribe", {"prompt": "Fixed"}),
+        # Without a budget, no model gets names
+        ("gpt-live-transcribe", "no budget"),
+        ("gpt-4o-transcribe", "no budget"),
     ],
 )
 async def test_a_transcribe_with_names_that_are_never_sent_is_not_reported(
@@ -10375,7 +10421,10 @@ async def test_a_transcribe_with_names_that_are_never_sent_is_not_reported(
     stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name=model_name)
     stt_client.backend = OpenAIBackend.OPENAI
     enhanced_handler._stt_transcript_names = True
-    enhanced_handler._stt_realtime_extra_body = extra_body
+    if extra_body == "no budget":
+        enhanced_handler._stt_prompt_budget = None
+    else:
+        enhanced_handler._stt_realtime_extra_body = extra_body
     connection = _FakeRealtimeConnection([])
     stt_client.realtime.connect = Mock(return_value=_FakeRealtimeConnectionManager(connection))
 

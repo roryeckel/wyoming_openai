@@ -1,0 +1,2 @@
+﻿# Kept byte for byte as openai/whisper ships it, so a test can check its hash
+src/wyoming_openai/assets/multilingual.tiktoken -text

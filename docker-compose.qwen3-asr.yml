@@ -13,10 +13,10 @@ services:
       # STT_OPENAI_KEY: ${STT_OPENAI_KEY:-}  # Only for a server that checks one
       STT_MODELS: "qwen3-asr"
       STT_BACKEND: "OPENAI"
-      # Qwen3-ASR takes the prompt as context, with far more room than Whisper's 223 tokens, so the names
-      # from Home Assistant or transcribe can have more of it. 0 sends every name, which must then fit in
-      # vLLM's --max-model-len along with the audio and the transcript
-      STT_PROMPT_MAX_TOKENS: "1000"
+      # How much the names may add to the STT prompt, which is required for any to be added. Qwen3-ASR takes
+      # the prompt as context, with far more room than Whisper's 223 tokens. 0 sends every name, which must
+      # then fit in vLLM's --max-model-len along with the audio and the transcript
+      STT_PROMPT_MAX_CHARS: "4000"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
       STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}

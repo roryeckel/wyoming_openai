@@ -27,6 +27,9 @@ services:
       STT_OPENAI_KEY: ${HA_LIVE_STT_KEY:-}
       TTS_OPENAI_KEY: ${HA_LIVE_TTS_KEY:-}
       # With HA_LIVE_HASS_TOKEN, the names this Home Assistant exposes to Assist bias STT; unset, names stay off
+      # In characters, which mean the same for every provider's model; few enough that the demo home's English names
+      # stay within the 223 tokens Whisper keeps, at about 3.6 characters a token
+      STT_PROMPT_MAX_CHARS: "600"
       STT_HASS_URL: ${HA_LIVE_HASS_TOKEN:+http://homeassistant:8123}
       STT_HASS_TOKEN: ${HA_LIVE_HASS_TOKEN:-}
     healthcheck:

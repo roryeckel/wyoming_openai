@@ -40,7 +40,6 @@ from .concurrency import ConcurrencyLimit, ConcurrencySlot
 from .const import (
     DEFAULT_AUDIO_CHANNELS,
     DEFAULT_AUDIO_WIDTH,
-    DEFAULT_STT_PROMPT_MAX_TOKENS,
     OPENAI_KEYWORD_STT_MODEL_PREFIXES,
     OPENAI_PLURAL_LANGUAGE_STT_MODEL_PREFIXES,
     OPENAI_PROMPTLESS_REALTIME_STT_MODEL_PREFIXES,
@@ -58,6 +57,7 @@ from .tts_gain import DEFAULT_TTS_PEAK_LIMIT_DBFS, PcmPeakLimiter
 from .utilities import (
     NamedBytesIO,
     NameGroup,
+    PromptBudget,
     RealtimeAudioConverter,
     SsmlTextTransformer,
     advertised_language,
@@ -270,7 +270,7 @@ class OpenAIEventHandler(AsyncEventHandler):
         stt_prompt: str | None = None,
         stt_hass_names: HomeAssistantNames | None = None,
         stt_transcript_names: bool = False,
-        stt_prompt_max_tokens: int = DEFAULT_STT_PROMPT_MAX_TOKENS,
+        stt_prompt_budget: PromptBudget | None = None,
         stt_extra_body: dict[str, object] | None = None,
         stt_realtime_models: list[str] | set[str] | None = None,
         stt_realtime_extra_body: dict[str, object] | None = None,
@@ -302,8 +302,8 @@ class OpenAIEventHandler(AsyncEventHandler):
                 the caller.
             stt_transcript_names (bool): Whether the transcript_names, then transcript_terms, a client sends with
                 transcribe are added to the STT prompt after stt_prompt, ahead of the Home Assistant names.
-            stt_prompt_max_tokens (int): The estimated tokens the names may bring the STT prompt to, or 0 for no
-                limit; stt_prompt is never shortened.
+            stt_prompt_budget (PromptBudget | None): How much the names may bring the STT prompt to, in characters
+                or in Whisper tokens; stt_prompt is never shortened. Without one, no names are added.
             stt_extra_body (dict[str, object] | None): Optional JSON body fields merged into STT requests.
             stt_realtime_models (list[str] | set[str] | None): STT models that use OpenAI Realtime transcription.
             stt_realtime_extra_body (dict[str, object] | None): Optional fields merged into Realtime
@@ -339,7 +339,7 @@ class OpenAIEventHandler(AsyncEventHandler):
         self._stt_prompt = stt_prompt
         self._hass_names = stt_hass_names
         self._stt_transcript_names = stt_transcript_names
-        self._stt_prompt_max_tokens = stt_prompt_max_tokens
+        self._stt_prompt_budget = stt_prompt_budget
         self._stt_extra_body = dict(stt_extra_body) if stt_extra_body else None
         self._stt_realtime_extra_body = dict(stt_realtime_extra_body) if stt_realtime_extra_body else None
         self._stt_realtime_models = set(stt_realtime_models or self._get_asr_program_model_names("openai-realtime"))
@@ -1037,6 +1037,8 @@ class OpenAIEventHandler(AsyncEventHandler):
 
     def _sends_stt_names(self, audio_stream: _AudioStreamState, model_name: str) -> bool:
         """Check if _get_stt_bias() adds names for a stream's transport and model, when there are any."""
+        if self._stt_prompt_budget is None:
+            return False
         extra_body = (self._stt_realtime_extra_body if audio_stream.realtime else self._stt_extra_body) or {}
         if self._is_openai_stt_model(model_name, OPENAI_KEYWORD_STT_MODEL_PREFIXES):
             return "keywords" not in extra_body
@@ -1053,18 +1055,19 @@ class OpenAIEventHandler(AsyncEventHandler):
         the prompt, as OpenAI keeps the prompt for context and keywords for the terms to expect. A prompt, or keywords,
         in the extra body of the stream's transport replace the proxy's, so the names are left out of that field then.
         OpenAI's Realtime sessions for some models take no prompt, so it is None for those, and other models that take
-        no prompt get STT_PROMPT as configured, without the names.
+        no prompt get STT_PROMPT as configured, without the names. So does every model without a budget for the names.
         """
         model = audio_stream.model
         if model is None:
             return self._stt_prompt, None
         extra_body = (self._stt_realtime_extra_body if audio_stream.realtime else self._stt_extra_body) or {}
         hass_names = self._hass_names.names if self._hass_names is not None else ()
-        groups = audio_stream.bias_names + hass_names
+        budget = self._stt_prompt_budget
+        groups = audio_stream.bias_names + hass_names if budget is not None else ()
         if self._is_openai_stt_model(model.name, OPENAI_KEYWORD_STT_MODEL_PREFIXES):
-            if not groups or "keywords" in extra_body:
+            if budget is None or not groups or "keywords" in extra_body:
                 return self._stt_prompt, None
-            keywords = build_keywords(groups, self._stt_prompt_max_tokens)
+            keywords = build_keywords(groups, budget)
             _LOGGER.debug("STT keywords: %s", keywords)
             return self._stt_prompt, keywords or None
         if "prompt" in extra_body:
@@ -1080,7 +1083,9 @@ class OpenAIEventHandler(AsyncEventHandler):
             if groups:
                 _LOGGER.debug("Leaving the names out of the STT prompt: %s takes no prompt", model.name)
             return self._stt_prompt, None
-        prompt = build_prompt(self._stt_prompt, groups, self._stt_prompt_max_tokens)
+        if budget is None:
+            return self._stt_prompt, None
+        prompt = build_prompt(self._stt_prompt, groups, budget)
         if groups:
             _LOGGER.debug("STT prompt: %s", prompt)
         return prompt, None
