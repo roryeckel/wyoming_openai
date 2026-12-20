@@ -1615,7 +1615,7 @@ async def test_main_warns_of_names_for_a_distil_whisper_model(monkeypatch, caplo
 
     with caplog.at_level(logging.WARNING):
         await _run_main_and_capture_handler_kwargs(
-            monkeypatch, *cli_args, *(["--stt-transcript-names"] if names_on else [])
+            monkeypatch, *cli_args, *(["--stt-client-names"] if names_on else [])
         )
 
     assert ("looks like a Distil-Whisper model" in caplog.text) is warned
@@ -1647,7 +1647,7 @@ async def test_main_warns_when_stt_prompt_leaves_no_room_for_names(monkeypatch, 
     with caplog.at_level(logging.WARNING):
         await _run_main_and_capture_handler_kwargs(
             monkeypatch,
-            "--stt-transcript-names",
+            "--stt-client-names",
             *prompt,
             *cli_args,
             backend=main_module.OpenAIBackend[backend] if backend else None,
@@ -1681,11 +1681,11 @@ async def test_main_reads_the_prompt_budget(monkeypatch, option, variable, unit)
     ("cli_args", "warned"),
     [
         # Names asked for, and no limit to add them within
-        (["--stt-transcript-names"], True),
+        (["--stt-client-names"], True),
         (["--stt-hass-token", "t", "--stt-hass-url", "http://ha:8123"], True),
         # A limit, of either kind
-        (["--stt-transcript-names", "--stt-prompt-max-chars", "500"], False),
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        (["--stt-client-names", "--stt-prompt-max-chars", "500"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
         # No names asked for, so nothing to say about them: neither here nor with a token that lacks its URL
         ([], False),
         (["--stt-hass-token", "t"], False),
@@ -1708,12 +1708,12 @@ async def test_main_warns_of_names_without_a_limit_and_adds_none(monkeypatch, ca
     ("cli_args", "loaded"),
     [
         # Read at startup, so the first transcription does not wait for it, when it is going to be used
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "200"], True),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "200"], True),
         (["--stt-prompt-max-whisper-tokens", "200"], False),
         # Nothing is counted without a limit
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "0"], False),
-        (["--stt-transcript-names", "--stt-prompt-max-chars", "500"], False),
-        (["--stt-transcript-names"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        (["--stt-client-names", "--stt-prompt-max-chars", "500"], False),
+        (["--stt-client-names"], False),
     ],
 )
 async def test_main_reads_whispers_vocabulary_at_startup_when_names_are_counted_with_it(monkeypatch, cli_args, loaded):
@@ -1732,14 +1732,14 @@ async def test_main_says_nothing_of_names_without_stt_or_of_a_model_that_gets_no
     # Names without a limit are not added, so a Distil-Whisper model is not warned about
     with caplog.at_level(logging.WARNING):
         await _run_main_and_capture_handler_kwargs(
-            monkeypatch, "--stt-models", "Systran/faster-distil-whisper-small.en", "--stt-transcript-names"
+            monkeypatch, "--stt-models", "Systran/faster-distil-whisper-small.en", "--stt-client-names"
         )
     assert "turned on without a limit" in caplog.text
     assert "looks like a Distil-Whisper model" not in caplog.text
 
     # A server without STT has no prompt to add names to
     caplog.clear()
-    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-transcript-names"])
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-client-names"])
     with caplog.at_level(logging.WARNING):
         await main()
     assert "No STT or TTS models specified" in caplog.text
@@ -1769,7 +1769,7 @@ async def test_main_warns_of_a_limit_too_small_for_a_name_without_blaming_a_prom
     monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
 
     with caplog.at_level(logging.WARNING):
-        await _run_main_and_capture_handler_kwargs(monkeypatch, "--stt-transcript-names", "--stt-prompt-max-chars", "1")
+        await _run_main_and_capture_handler_kwargs(monkeypatch, "--stt-client-names", "--stt-prompt-max-chars", "1")
 
     assert "There is no room for a name in the limit (characters: 1)" in caplog.text
     assert "--stt-prompt (STT_PROMPT) leaves" not in caplog.text
@@ -1792,7 +1792,7 @@ async def test_main_says_what_leaves_no_room_for_a_name(monkeypatch, caplog, cli
     with caplog.at_level(logging.WARNING):
         await _run_main_and_capture_handler_kwargs(
             monkeypatch,
-            "--stt-transcript-names",
+            "--stt-client-names",
             *cli_args,
             backend=main_module.OpenAIBackend[backend] if backend else None,
         )
@@ -1804,9 +1804,9 @@ async def test_main_says_what_leaves_no_room_for_a_name(monkeypatch, caplog, cli
 @pytest.mark.parametrize(
     ("cli_args", "warned"),
     [
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "223"], False),
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "224"], True),
-        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "223"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "224"], True),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
         # A limit that is set while names are off is not reported
         (["--stt-prompt-max-whisper-tokens", "224"], False),
     ],
@@ -1853,7 +1853,7 @@ async def test_main_makes_no_names_connection_and_no_url_warning_without_stt_mod
         # Two ways to set one limit, even when both say none
         (["--stt-prompt-max-chars", "500", "--stt-prompt-max-whisper-tokens", "200"], "set only one of them"),
         (["--stt-prompt-max-chars", "0", "--stt-prompt-max-whisper-tokens", "0"], "set only one of them"),
-        (["--stt-transcript-names", "maybe"], "--stt-transcript-names"),
+        (["--stt-client-names", "maybe"], "--stt-client-names"),
     ],
 )
 async def test_main_rejects_invalid_home_assistant_settings(monkeypatch, capsys, cli_args, message):
@@ -1879,24 +1879,24 @@ async def test_main_warns_about_an_unused_home_assistant_token(monkeypatch, capl
     [
         # Off unless asked for, since a client's names would otherwise change the prompt without a config change
         ([], None, False),
-        (["--stt-transcript-names"], None, True),
-        (["--stt-transcript-names", "false"], "true", False),
+        (["--stt-client-names"], None, True),
+        (["--stt-client-names", "false"], "true", False),
         ([], "true", True),
         ([], "0", False),
     ],
 )
-async def test_main_reads_whether_to_use_transcript_names(monkeypatch, cli_args, env, expected):
+async def test_main_reads_whether_to_use_client_names(monkeypatch, cli_args, env, expected):
     if env is not None:
-        monkeypatch.setenv("STT_TRANSCRIPT_NAMES", env)
+        monkeypatch.setenv("STT_CLIENT_NAMES", env)
 
     kwargs = await _run_main_and_capture_handler_kwargs(monkeypatch, *cli_args)
 
-    assert kwargs["stt_transcript_names"] is expected
+    assert kwargs["stt_client_names"] is expected
 
 
 @pytest.mark.asyncio
-async def test_main_rejects_an_invalid_transcript_names_environment_value(monkeypatch, capsys):
-    monkeypatch.setenv("STT_TRANSCRIPT_NAMES", "sometimes")
+async def test_main_rejects_an_invalid_client_names_environment_value(monkeypatch, capsys):
+    monkeypatch.setenv("STT_CLIENT_NAMES", "sometimes")
     monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1"])
     with pytest.raises(SystemExit) as exc_info:
         await main()

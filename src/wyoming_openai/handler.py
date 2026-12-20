@@ -271,7 +271,7 @@ class OpenAIEventHandler(AsyncEventHandler):
         stt_temperature: float | None = None,
         stt_prompt: str | None = None,
         stt_hass_names: HomeAssistantNames | None = None,
-        stt_transcript_names: bool = False,
+        stt_client_names: bool = False,
         stt_prompt_budget: PromptBudget | None = None,
         stt_extra_body: dict[str, object] | None = None,
         stt_realtime_models: list[str] | set[str] | None = None,
@@ -302,7 +302,7 @@ class OpenAIEventHandler(AsyncEventHandler):
             stt_hass_names (HomeAssistantNames | None): Names read from Home Assistant, added to the STT prompt
                 after stt_prompt and the names sent with transcribe. They are shared by every connection and owned by
                 the caller.
-            stt_transcript_names (bool): Whether the transcript_names, then transcript_terms, a client sends with
+            stt_client_names (bool): Whether the transcript_names, then transcript_terms, a client sends with
                 transcribe are added to the STT prompt after stt_prompt, ahead of the Home Assistant names.
             stt_prompt_budget (PromptBudget | None): How much the names may bring the STT prompt to, in characters
                 or in Whisper tokens; stt_prompt is never shortened. Without one, no names are added.
@@ -340,7 +340,7 @@ class OpenAIEventHandler(AsyncEventHandler):
         self._stt_temperature = stt_temperature
         self._stt_prompt = stt_prompt
         self._hass_names = stt_hass_names
-        self._stt_transcript_names = stt_transcript_names
+        self._stt_client_names = stt_client_names
         self._stt_prompt_budget = stt_prompt_budget
         self._stt_extra_body = dict(stt_extra_body) if stt_extra_body else None
         self._stt_realtime_extra_body = dict(stt_realtime_extra_body) if stt_realtime_extra_body else None
@@ -660,14 +660,14 @@ class OpenAIEventHandler(AsyncEventHandler):
     def _get_transcribe_bias_names(self, transcribe: Transcribe) -> tuple[NameGroup, ...]:
         """
         The transcript_names, then transcript_terms, of a transcribe, for the STT prompt, ahead of the Home Assistant
-        names. Off unless --stt-transcript-names is set: a backend that takes no prompt, or a model that writes the
+        names. Off unless --stt-client-names is set: a backend that takes no prompt, or a model that writes the
         prompt's names into the transcript of silence, would otherwise change with the client rather than this config.
         """
         fields = (transcribe.transcript_names, transcribe.transcript_terms)
-        if not self._stt_transcript_names:
+        if not self._stt_client_names:
             if any(fields):
                 _LOGGER.debug(
-                    "Ignoring Transcribe fields transcript_names and transcript_terms: --stt-transcript-names is off"
+                    "Ignoring Transcribe fields transcript_names and transcript_terms: --stt-client-names is off"
                 )
             return ()
         names: list[NameGroup] = []

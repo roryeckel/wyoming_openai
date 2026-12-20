@@ -254,11 +254,11 @@ async def main():
         ),
     )
     parser.add_argument(
-        "--stt-transcript-names",
+        "--stt-client-names",
         type=parse_bool,
         nargs="?",
         const=True,
-        default=env_default("STT_TRANSCRIPT_NAMES") or False,
+        default=env_default("STT_CLIENT_NAMES") or False,
         help=(
             "Add the transcript_names, then transcript_terms, a Wyoming client sends with transcribe to the STT "
             "prompt (default: false)"
@@ -541,7 +541,7 @@ async def main():
             "names are read"
         )
     stt_model_names = {*args.stt_models, *args.stt_streaming_models, *args.stt_realtime_models}
-    names_asked_for = hass_names is not None or (args.stt_transcript_names and stt_requested)
+    names_asked_for = hass_names is not None or (args.stt_client_names and stt_requested)
     if stt_prompt_budget is None:
         # The right limit depends on the model, which the proxy only knows by name, so it does not pick one. Only
         # said when names were asked for, so a server that does not use them is not told about them
@@ -835,7 +835,7 @@ async def main():
                 tts_peak_limit_dbfs=args.tts_peak_limit_dbfs,
                 stt_prompt=args.stt_prompt,
                 stt_hass_names=hass_names,
-                stt_transcript_names=args.stt_transcript_names,
+                stt_client_names=args.stt_client_names,
                 stt_prompt_budget=stt_prompt_budget,
                 stt_extra_body=args.stt_extra_body,
                 stt_realtime_models=args.stt_realtime_models,

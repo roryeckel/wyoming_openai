@@ -10203,7 +10203,7 @@ async def test_http_transcription_adds_no_names_without_a_budget(
     stt_client.backend = backend
     mock_info.asr[0].models[0].name = model_name
     enhanced_handler._stt_prompt_budget = None
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     enhanced_handler._hass_names = _StubHassNames(HASS_NAMES)
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
 
@@ -10234,7 +10234,7 @@ async def test_http_transcription_adds_no_names_without_a_budget(
 )
 async def test_transcribe_takes_a_limited_number_of_names(enhanced_handler, caplog, names, terms, taken):
     """Test a client cannot have any number of names counted for every transcription."""
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
 
     transcribe = {"name": "whisper-1", "transcript_names": names, "transcript_terms": terms}
     with caplog.at_level(logging.WARNING, logger="wyoming_openai.handler"):
@@ -10280,7 +10280,7 @@ async def test_transcribe_names_and_terms_come_before_home_assistant_names(enhan
     """Test transcript_names, then transcript_terms, are added ahead of the Home Assistant names, without repeats."""
     stt_client, _ = mock_clients
     mock_info.asr[0].models[0].name = "whisper-1"
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     enhanced_handler._hass_names = _StubHassNames(HASS_NAMES)
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
 
@@ -10297,7 +10297,7 @@ async def test_transcribe_names_are_used_without_home_assistant(enhanced_handler
     """Test the names a client sends are added to the prompt without a Home Assistant token, within the budget."""
     stt_client, _ = mock_clients
     mock_info.asr[0].models[0].name = "whisper-1"
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     # Room for "Test prompt. Ecobee.", but not for Rory after it
     enhanced_handler._stt_prompt_budget = PromptBudget(PromptUnit.CHARS, len("Test prompt. Ecobee."))
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
@@ -10315,7 +10315,7 @@ async def test_transcribe_names_are_used_without_home_assistant(enhanced_handler
 
 @pytest.mark.asyncio
 async def test_transcribe_names_are_ignored_unless_turned_on(enhanced_handler, mock_info, mock_clients, caplog):
-    """Test the names a client sends only reach the prompt with --stt-transcript-names."""
+    """Test the names a client sends only reach the prompt with --stt-client-names."""
     stt_client, _ = mock_clients
     mock_info.asr[0].models[0].name = "whisper-1"
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
@@ -10326,7 +10326,7 @@ async def test_transcribe_names_are_ignored_unless_turned_on(enhanced_handler, m
     await _stream_audio(enhanced_handler)
 
     assert stt_client.audio.transcriptions.create.call_args.kwargs["prompt"] == "Test prompt"
-    assert "--stt-transcript-names is off" in caplog.text
+    assert "--stt-client-names is off" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -10334,7 +10334,7 @@ async def test_a_transcribe_during_the_recording_replaces_the_names(enhanced_han
     """Test a transcribe that arrives during a /v1/audio/transcriptions recording sends its own names with it."""
     stt_client, _ = mock_clients
     mock_info.asr[0].models[0].name = "whisper-1"
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
 
     assert await enhanced_handler.handle_event(
@@ -10422,7 +10422,7 @@ async def test_a_transcribe_with_other_names_during_a_realtime_recording_is_repo
     """Test names a Realtime session can no longer take are reported, and kept for the next audio stream."""
     stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name=model_name)
     stt_client.backend = OpenAIBackend.OPENAI
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     connection = _FakeRealtimeConnection([])
     stt_client.realtime.connect = Mock(return_value=_FakeRealtimeConnectionManager(connection))
 
@@ -10462,7 +10462,7 @@ async def test_a_transcribe_with_names_that_are_never_sent_is_not_reported(
     """Test a Realtime model that gets no names is not said to get them from the next audio stream."""
     stt_client = _use_realtime_stt_model(enhanced_handler, mock_info, mock_clients, name=model_name)
     stt_client.backend = OpenAIBackend.OPENAI
-    enhanced_handler._stt_transcript_names = True
+    enhanced_handler._stt_client_names = True
     if extra_body == "no budget":
         enhanced_handler._stt_prompt_budget = None
     else:
@@ -10544,7 +10544,7 @@ async def test_realtime_session_adds_home_assistant_names(
 @pytest.mark.asyncio
 async def test_select_program_without_the_model_drops_the_transcribe_names(multi_program_handler):
     """Test the names of a transcribe go with its model and language when a program without that model is chosen."""
-    multi_program_handler._stt_transcript_names = True
+    multi_program_handler._stt_client_names = True
     transcribe = {"name": "gpt-4o-transcribe", "transcript_names": ["Ecobee"]}
     assert await multi_program_handler.handle_event(Event(type="transcribe", data=transcribe))
     assert multi_program_handler._current_bias_names == (("Ecobee",),)

@@ -206,7 +206,7 @@ The server accepts both command-line arguments and environment variables. Key co
 - Voice configurations
 - Backend-specific settings (temperature, speed, etc.)
 - STT/TTS extra request body fields (`--stt-extra-body` / `--stt-realtime-extra-body` / `--tts-extra-body` / `--tts-realtime-extra-body`)
-- Names for the STT prompt: `transcript_names`/`transcript_terms` from `transcribe` (`--stt-transcript-names`), and Home Assistant names (`--stt-hass-*`), within `--stt-prompt-max-chars` or `--stt-prompt-max-whisper-tokens`, of which one may be set (0 for no limit) and without which no names are added
+- Names for the STT prompt: `transcript_names`/`transcript_terms` from `transcribe` (`--stt-client-names`), and Home Assistant names (`--stt-hass-*`), within `--stt-prompt-max-chars` or `--stt-prompt-max-whisper-tokens`, of which one may be set (0 for no limit) and without which no names are added
 - Realtime transports for OpenAI models (`--stt-realtime-models` / `--tts-realtime-models`)
 
 ## Testing Strategy
