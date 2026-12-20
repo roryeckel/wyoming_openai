@@ -810,17 +810,39 @@ def test_a_long_name_that_fits_a_whisper_token_budget_is_kept():
 
 def test_long_names_and_pieces_are_not_kept_in_the_caches():
     """Test a client's long names, each different, do not stay in memory."""
-    names_before = utilities_module._cached_name_cost.cache_info().currsize
-    pieces_before = whisper_tokens_module._cached_piece_tokens.cache_info().currsize
-    groups = [(f"{number}{'x' * 300}", f"y{number} {'z' * 100}") for number in range(20)]
+    names, pieces = utilities_module._cached_name_cost, whisper_tokens_module._cached_piece_tokens
+    names.cache_clear()
+    pieces.cache_clear()
+    # Each name is one run of 250 letters: a name over 200 characters, made of a piece over 64
+    groups = [(chr(ord("a") + number) * 250,) for number in range(20)]
 
-    for budget in (whisper_tokens(0), whisper_tokens(5000), chars(0), chars(5000)):
-        assert build_prompt(None, groups, budget) is not None
+    for budget in (whisper_tokens(0), whisper_tokens(5000), chars(0), chars(6000)):
+        prompt = build_prompt(None, groups, budget)
+        assert prompt is not None and prompt.count(", ") == 19
 
-    assert utilities_module._cached_name_cost.cache_info().currsize - names_before <= 2 * 20
-    # Of the short names, "y0" and so on are cached pieces, and the 100 letters after them are not
-    assert whisper_tokens_module._cached_piece_tokens.cache_info().currsize - pieces_before <= 2 * 20
-    assert count_whisper_tokens("z" * 100) == whisper_tokens_module._piece_tokens("z" * 100)
+    assert names.cache_info().currsize == 0
+    # Only the "," counted after each name and the "." that ends the prompt
+    assert pieces.cache_info().currsize == 2
+
+
+def test_names_and_pieces_are_cached_up_to_a_length_and_counted_the_same_past_it():
+    names, pieces = utilities_module._cached_name_cost, whisper_tokens_module._cached_piece_tokens
+    names.cache_clear()
+    pieces.cache_clear()
+
+    # A piece of 64 characters is kept, and one of 65 is not
+    assert count_whisper_tokens("z" * 64) == whisper_tokens_module._piece_tokens("z" * 64)
+    assert pieces.cache_info().currsize == 1
+    assert count_whisper_tokens("z" * 65) == whisper_tokens_module._piece_tokens("z" * 65)
+    assert pieces.cache_info().currsize == 1
+
+    # A name of 200 characters is kept, and one of 201 is not, by its length before it is cleaned
+    for whisper in (False, True):
+        names.cache_clear()
+        for name, kept in (("q" * 200, 1), ("r" * 201, 1), (f"s{' ' * 199}s", 1), (f"t{' ' * 198}t", 2)):
+            assert utilities_module._name_cost(name, whisper) == utilities_module._uncached_name_cost(name, whisper)
+            assert names.cache_info().currsize == kept, name[:3]
+    assert utilities_module._name_cost(f"s{' ' * 199}s", False) == ("s s", 5)
 
 
 def test_a_whisper_token_budget_counts_the_period_that_ends_the_list():
