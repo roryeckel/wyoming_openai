@@ -19,9 +19,8 @@ services:
       STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}
       TTS_OPENAI_URL: https://api.openai.com/v1
       TTS_OPENAI_KEY: ${TTS_OPENAI_KEY:?set it in .env, see .env.example}
-      TTS_MODELS: "gpt-4o-mini-tts"
-      # TTS_REALTIME_MODELS: "gpt-realtime-2.1-mini"
-      # TTS_STREAMING_MODELS: "gpt-realtime-2.1-mini"  # Sentence by sentence, which keeps Realtime close to the text
+      TTS_REALTIME_MODELS: "gpt-realtime-2.1-mini"
+      TTS_STREAMING_MODELS: "gpt-realtime-2.1-mini"  # Sentence by sentence, which keeps Realtime close to the text
       TTS_BACKEND: "OPENAI"
-      # TTS_VOICES: "alloy ash coral echo fable onyx nova sage shimmer"
+      # TTS_VOICES: "alloy ash coral echo sage shimmer"
       TTS_SPEED: "1.0"

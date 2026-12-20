@@ -38,6 +38,7 @@ from .const import (
 )
 from .handler import STT_CONCURRENT_REQUESTS, TTS_CONCURRENT_REQUESTS, OpenAIEventHandler
 from .home_assistant import HomeAssistantNames
+from .tts_gain import DEFAULT_TTS_PEAK_LIMIT_DBFS
 from .utilities import (
     clamp_realtime_tts_speed,
     create_enum_parser,
@@ -365,6 +366,21 @@ async def main():
         "--tts-instructions", default=os.getenv("TTS_INSTRUCTIONS", None), help="Optional instructions for TTS requests"
     )
     parser.add_argument(
+        "--tts-gain-db",
+        type=parse_finite_float,
+        default=env_default("TTS_GAIN_DB") or 0.0,
+        help="TTS output gain in dB, for the speech API and Realtime (-60 to 60; default 0 bypasses processing)",
+    )
+    parser.add_argument(
+        "--tts-peak-limit-dbfs",
+        type=parse_finite_float,
+        default=env_default("TTS_PEAK_LIMIT_DBFS") or DEFAULT_TTS_PEAK_LIMIT_DBFS,
+        help=(
+            "Maximum digital sample peak with nonzero --tts-gain-db "
+            f"(-60 to 0 dBFS; default {DEFAULT_TTS_PEAK_LIMIT_DBFS}, 1 dB below clipping)"
+        ),
+    )
+    parser.add_argument(
         "--tts-extra-body",
         type=tts_extra_body_parser,
         default=env_default("TTS_EXTRA_BODY"),
@@ -426,6 +442,10 @@ async def main():
     )
 
     args = parser.parse_args()
+    if not -60 <= args.tts_gain_db <= 60:
+        parser.error("--tts-gain-db must be between -60 and 60 dB")
+    if not -60 <= args.tts_peak_limit_dbfs <= 0:
+        parser.error("--tts-peak-limit-dbfs must be between -60 and 0 dBFS")
 
     stt_requested = bool(args.stt_models or args.stt_streaming_models or args.stt_realtime_models)
     # Realtime models only select a transport, so they are regular TTS models too
@@ -477,6 +497,8 @@ async def main():
             "STT extra body is set but unused: every STT model is a Realtime model; use --stt-realtime-extra-body"
         )
     speech_api_tts_models = {*tts_models, *args.tts_streaming_models} - set(args.tts_realtime_models)
+    if args.tts_gain_db and not tts_requested:
+        _logger.warning("TTS output gain is set but unused: no TTS models are configured")
     if args.tts_extra_body and tts_requested and not speech_api_tts_models:
         _logger.warning(
             "TTS extra body is set but unused: every TTS model is a Realtime model; use --tts-realtime-extra-body"
@@ -748,6 +770,8 @@ async def main():
                 stt_temperature=args.stt_temperature,
                 tts_speed=args.tts_speed,
                 tts_instructions=args.tts_instructions,
+                tts_gain_db=args.tts_gain_db,
+                tts_peak_limit_dbfs=args.tts_peak_limit_dbfs,
                 stt_prompt=args.stt_prompt,
                 stt_hass_names=hass_names,
                 stt_transcript_names=args.stt_transcript_names,

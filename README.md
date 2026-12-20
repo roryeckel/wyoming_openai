@@ -144,9 +144,9 @@ python -m wyoming_openai \
   --stt-backend OPENAI \
   --tts-openai-key YOUR_TTS_API_KEY_HERE \
   --tts-openai-url https://api.openai.com/v1 \
-  --tts-models gpt-4o-mini-tts \
-  --tts-streaming-models gpt-4o-mini-tts \
-  --tts-voices alloy ash coral echo fable onyx nova sage shimmer \
+  --tts-realtime-models gpt-realtime-2.1-mini \
+  --tts-streaming-models gpt-realtime-2.1-mini \
+  --tts-voices alloy ash coral echo sage shimmer \
   --tts-backend OPENAI \
   --tts-speed 1.0
 ```
@@ -188,6 +188,8 @@ In addition to using command-line arguments, you can configure the Wyoming OpenA
 | `--tts-backend`                         | `TTS_BACKEND`                              | None (autodetected)                           | Enable unofficial API feature sets.          |
 | `--tts-speed`                           | `TTS_SPEED`                                | None (autodetected)                           | Speed of the TTS output (ranges from 0.25 to 4.0; capped at 1.5 for `TTS_REALTIME_MODELS`). |
 | `--tts-instructions`                    | `TTS_INSTRUCTIONS`                         | None                                          | Optional instructions for TTS requests (Control the voice).    |
+| `--tts-gain-db`                         | `TTS_GAIN_DB`                              | 0                                             | Output gain for TTS, from the speech API and Realtime alike, from -60 to +60 dB. Zero bypasses processing. |
+| `--tts-peak-limit-dbfs`                 | `TTS_PEAK_LIMIT_DBFS`                      | -1                                            | Maximum digital sample peak with nonzero `TTS_GAIN_DB`, from -60 to 0 dBFS. The default is 1 dB below clipping. |
 | `--tts-extra-body`                      | `TTS_EXTRA_BODY`                           | None                                          | JSON object merged into the TTS request body via `extra_body` for backend-specific fields. Audio settings such as `response_format`, `speed`, and `instructions` may override top-level values, but `stream` and `stream_format` are rejected. |
 | `--tts-streaming-models`                | `TTS_STREAMING_MODELS`                     | None                                          | Space-separated list of TTS models to enable incremental streaming via [yasbd](https://github.com/speedyk-005/yasbd-lib) sentence chunking that powers the TTS streaming pipeline (e.g. `gpt-4o-mini-tts`) with up to three concurrent synthesis requests across all connections by default (see `TTS_CONCURRENT_REQUESTS`). |
 | `--tts-realtime-models`                 | `TTS_REALTIME_MODELS`                      | None                                          | Space-separated list of TTS models that synthesize over OpenAI's `/v1/realtime` API instead of `/v1/audio/speech` (e.g. `gpt-realtime-2.1-mini`). These are added to the TTS models and can also be listed in `TTS_STREAMING_MODELS`. Experimental; see [OpenAI Model Deprecations](#openai-model-deprecations). |
@@ -208,9 +210,25 @@ Wyoming clients normally send `transcribe` before `audio-start`, as Home Assista
 
 TTS requests use `response_format="wav"` by default, and the proxy reads the sample rate, channels, and sample width from the WAV header. When `TTS_EXTRA_BODY` sets `{"response_format": "pcm"}`, there is no header, so the proxy treats the audio as **24 kHz, mono, 16-bit signed little-endian PCM**; it cannot detect a different sample rate from raw bytes. A backend that answers a `pcm` request with a WAV file anyway is still played correctly: the proxy reads the file's header and logs a warning that the response is a WAV file although `pcm` was requested. A backend that returns its voice's native rate instead will play at the wrong speed. If your backend's voices are not 24 kHz, leave `response_format` unset to keep WAV. For Speaches voices with a different native rate, you can instead request resampling with `TTS_EXTRA_BODY='{"response_format":"pcm","sample_rate":24000}'` (or the equivalent `--tts-extra-body` JSON). `sample_rate` is a Speaches request field, not part of the OpenAI API, and the proxy does not resample audio itself.
 
-The proxy does not transcode TTS audio, other than converting WAV files with 32- or 64-bit IEEE float samples to 16-bit PCM, and not every backend returns the format it is asked for. Some ignore `response_format` and always send their own format, which may be compressed audio such as MP3. The proxy tells what a response is from its first bytes, whichever format was requested. A WAV response the proxy cannot play fails the synthesis, and the proxy logs an error naming the problem; the Wyoming client is only told that synthesis failed. That covers a compressed WAV codec (A-law, mu-law, ADPCM, MP3 in WAV), integer samples wider than 32 bits, an RF64, BW64 or big-endian RIFX file, and a header that is malformed or ends before the audio. ID3-tagged audio such as MP3, untagged MP3 at a standard bitrate and ADTS AAC that start at a frame header, FLAC, Ogg (Opus or Vorbis), WebM, MP4 (M4A), AIFF and CAF fail the same way. A `wav` response that is none of these is played as raw 24 kHz PCM, with the warning `TTS response is not a WAV file; playing it as raw PCM`, logged once per synthesis; with `pcm` that is what was asked for, so there is no warning. Anything else the proxy does not recognize is played this way too and sounds like static, for example a text error body sent with a success status, untagged free-format MP3, or untagged MP3 or AAC with other bytes before its first frame, or that ends before its second frame's header. A backend that ignores `response_format` and returns anything other than WAV or PCM is not supported for TTS.
+The proxy does not transcode TTS audio, other than converting WAV files with 32- or 64-bit IEEE float samples to 16-bit PCM and applying `TTS_GAIN_DB` when it is set, and not every backend returns the format it is asked for. Some ignore `response_format` and always send their own format, which may be compressed audio such as MP3. The proxy tells what a response is from its first bytes, whichever format was requested. A WAV response the proxy cannot play fails the synthesis, and the proxy logs an error naming the problem; the Wyoming client is only told that synthesis failed. That covers a compressed WAV codec (A-law, mu-law, ADPCM, MP3 in WAV), integer samples wider than 32 bits, an RF64, BW64 or big-endian RIFX file, and a header that is malformed or ends before the audio. ID3-tagged audio such as MP3, untagged MP3 at a standard bitrate and ADTS AAC that start at a frame header, FLAC, Ogg (Opus or Vorbis), WebM, MP4 (M4A), AIFF and CAF fail the same way. A `wav` response that is none of these is played as raw 24 kHz PCM, with the warning `TTS response is not a WAV file; playing it as raw PCM`, logged once per synthesis; with `pcm` that is what was asked for, so there is no warning. Anything else the proxy does not recognize is played this way too and sounds like static, for example a text error body sent with a success status, untagged free-format MP3, or untagged MP3 or AAC with other bytes before its first frame, or that ends before its second frame's header. A backend that ignores `response_format` and returns anything other than WAV or PCM is not supported for TTS.
 
 `TTS_VOICE_LABELS` must be a valid JSON object whose values are non-empty strings. Wyoming clients such as Home Assistant show a voice's description in their voice picker, and this proxy uses the voice name as the description by default (for example `af_heart`). A label replaces the description (for example `Heart`) of the matching voice, whether the voice comes from `TTS_VOICES` or from the backend's voice list. The voice name that clients send back, and the name sent to the backend, do not change. A label is matched against the voice name first and then against the backend's voice name: when several TTS models offer the same voice, the voices are named like `af_heart (tts-1)`, so `{"af_heart": "Heart"}` labels all of them and keeps the model suffix so they stay distinguishable (`Heart (tts-1)`, `Heart (tts-1-hd)`), while `{"af_heart (tts-1)": "Heart (fast)"}` labels only that one, exactly as written. Surrounding whitespace in voice names and labels is ignored. A label that matches no voice is logged as a warning and ignored.
+
+For a quiet fixed-volume speaker, try `--tts-gain-db 6` (or `TTS_GAIN_DB=6`) on
+the proxy. The gain is applied to the speech the proxy sends over Wyoming, from
+the speech API and Realtime alike, and is not sent to the provider. The limiter
+uses up to 5 ms of lookahead per response, including each streamed sentence,
+without waiting for the whole response. Leave `TTS_PEAK_LIMIT_DBFS` at its
+default unless you need a different ceiling. It caps the digital sample peak
+sent over Wyoming, not the reconstructed true peak. Later resampling or
+re-encoding can change the peak again. This is not loudness normalization and
+cannot undo audio that was already clipped upstream.
+
+The gain helps most with a backend whose speech is quiet, with room below its
+peaks. OpenAI's Realtime speech can peak near full scale: one reply from
+`gpt-realtime-2.1-mini` peaked at about -2 dBFS, and at +8 dB the limiter
+reduced the gain for over half of that reply, so its RMS level rose about 5 dB
+instead of 8.
 
 ### Concurrency Limits
 
@@ -238,9 +256,9 @@ OpenAI has announced shutdown dates for most of its older audio models. This onl
 | **Models** | **Shutdown** | **OpenAI's replacement** |
 |------------|--------------|--------------------------|
 | `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `gpt-4o-transcribe-diarize` | February 26, 2027 | `gpt-transcribe` (`STT_MODELS` / `STT_STREAMING_MODELS`) or `gpt-live-transcribe` (`STT_REALTIME_MODELS`) |
-| `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` snapshots | January 6, 2027 | `gpt-realtime-2.1-mini` (`TTS_REALTIME_MODELS`) |
+| `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`, `gpt-4o-mini-tts-2025-03-20`, `gpt-4o-mini-tts-2025-12-15` | January 6, 2027 | `gpt-realtime-2.1-mini` (`TTS_REALTIME_MODELS`) |
 
-OpenAI's list names the dated `gpt-4o-mini-tts` snapshots and does not say whether the undated `gpt-4o-mini-tts` alias, the TTS model in the examples here, stays available after that date. Treat it as affected and plan the move to `TTS_REALTIME_MODELS` before then.
+OpenAI's shutdown list includes the undated `gpt-4o-mini-tts` alias as well as both of its dated snapshots. The quick-start and default Compose configuration here use `gpt-realtime-2.1-mini` through `TTS_REALTIME_MODELS`; if you still use `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` or one of its snapshots, move to `TTS_REALTIME_MODELS` before January 6, 2027.
 
 **Speech-to-text:** `gpt-transcribe` and `gpt-live-transcribe` take a `languages` list instead of the singular `language` field. On the `OPENAI` backend the proxy sends the Wyoming request language as `languages` for these models. A `languages` list in the extra body replaces the request language for every model that uses that body, on any backend, so the two fields are never sent together; only set it when all of those models accept `languages`. It is also how to use a differently named model that needs `languages`. Additional hints such as `{"keywords": ["Wyoming"]}` can be passed with `STT_EXTRA_BODY` for `/v1/audio/transcriptions` and with `STT_REALTIME_EXTRA_BODY` for `STT_REALTIME_MODELS` sessions; the two are kept separate because the Realtime API rejects fields it does not know. Each body is sent for every model on its transport, while the fields are model-specific: `keywords` and `languages` are for `gpt-transcribe` and `gpt-live-transcribe`, and `delay` is for the Realtime models `gpt-live-transcribe` and `gpt-realtime-whisper`. Only list the Realtime models that accept the fields you set. `STT_PROMPT` is left out of `gpt-realtime-whisper` Realtime sessions on the `OPENAI` backend, where it is not supported; for any other Realtime model that takes no prompt, set `{"prompt": null}` in `STT_REALTIME_EXTRA_BODY`. Since `gpt-realtime-whisper` accepts neither a prompt nor `keywords`, prefer `gpt-live-transcribe` when spoken commands include names a model could mishear, such as areas or devices. A Realtime session that delivers no final transcript within 30 seconds of the end of the audio fails like any other transcription (see [Failed Speech Recognition in Home Assistant](#failed-speech-recognition-in-home-assistant)).
 
@@ -466,9 +484,9 @@ We follow specific tagging conventions for our Docker images. These tags help in
 
 - **`main`**: This tag points to the latest commit on the main code branch. It is suitable for users who want to experiment with the most up-to-date features and changes, but may include unstable or experimental code.
 
-- **`major.minor.patch version`**: Specific version tags (e.g., `0.9.1`) correspond to specific stable releases of the Wyoming OpenAI proxy server. These tags are ideal for users who need a consistent, reproducible environment and want to avoid breaking changes introduced in newer versions.
+- **`major.minor.patch version`**: Specific version tags (e.g., `0.11.0`) correspond to specific stable releases of the Wyoming OpenAI proxy server. These tags are ideal for users who need a consistent, reproducible environment and want to avoid breaking changes introduced in newer versions.
 
-- **`major.minor version`**: Tags that follow the `major.minor` format (e.g., `0.9`) represent a range of patch-level updates within the same minor version series. These tags are useful for users who want to stay updated with bug fixes and minor improvements without upgrading to a new major or minor version.
+- **`major.minor version`**: Tags that follow the `major.minor` format (e.g., `0.11`) represent a range of patch-level updates within the same minor version series. These tags are useful for users who want to stay updated with bug fixes and minor improvements without upgrading to a new major or minor version.
 
 - **`pr-{number}`**: Pull request tags (e.g., `pr-123`) are automatically created for each pull request to allow testing of proposed changes before they are merged. These tags are automatically cleaned up when the pull request is closed or merged.
 
