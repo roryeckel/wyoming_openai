@@ -10314,6 +10314,31 @@ async def test_transcribe_names_are_used_without_home_assistant(enhanced_handler
 
 
 @pytest.mark.asyncio
+async def test_constructor_keeps_client_names_turned_on(mock_info, mock_clients, dummy_reader_writer):
+    """Test stt_client_names=True passed to the handler adds the names a client sends to the prompt."""
+    stt_client, tts_client = mock_clients
+    reader, writer = dummy_reader_writer
+    mock_info.asr[0].models[0].name = "whisper-1"
+    handler = OpenAIEventHandler(
+        reader,
+        writer,
+        info=mock_info,
+        stt_client=stt_client,
+        tts_client=tts_client,
+        stt_prompt="Test prompt",
+        stt_client_names=True,
+        stt_prompt_budget=PromptBudget(PromptUnit.CHARS, len("Test prompt. Ecobee.")),
+    )
+    handler.write_event = AsyncMock()
+    stt_client.audio.transcriptions.create = AsyncMock(side_effect=Exception("Request capture - expected"))
+
+    transcribe = {"name": "whisper-1", "transcript_names": ["Ecobee", "Rory"]}
+    assert await handler.handle_event(Event(type="transcribe", data=transcribe))
+    await _stream_audio(handler)
+    assert stt_client.audio.transcriptions.create.call_args.kwargs["prompt"] == "Test prompt. Ecobee."
+
+
+@pytest.mark.asyncio
 async def test_transcribe_names_are_ignored_unless_turned_on(enhanced_handler, mock_info, mock_clients, caplog):
     """Test the names a client sends only reach the prompt with --stt-client-names."""
     stt_client, _ = mock_clients

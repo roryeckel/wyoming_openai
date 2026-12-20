@@ -278,9 +278,13 @@ def _is_machine_made(group: NameGroup) -> bool:
 
 
 def _name_group(name: str, aliases: Iterable[object] | None) -> NameGroup:
-    """A name followed by its aliases, in a stable order since Home Assistant stores aliases as a set."""
+    """
+    A name followed by its aliases, in a stable order since Home Assistant stores aliases as a set. Aliases that
+    differ only in case are ordered by their spelling, so their order does not depend on the set's iteration.
+    """
     cleaned = {clean_name(alias) for alias in aliases or ()}
-    return (name, *sorted((alias for alias in cleaned if alias is not None), key=str.casefold))
+    ordered = sorted((alias for alias in cleaned if alias is not None), key=lambda alias: (alias.casefold(), alias))
+    return (name, *ordered)
 
 
 class HomeAssistantNames:
@@ -301,6 +305,7 @@ class HomeAssistantNames:
         url: str,
         *,
         request_timeout: float = HASS_REQUEST_TIMEOUT,
+        read_timeout: float | None = None,
         retry_seconds: float = HASS_RETRY_SECONDS,
         debounce_seconds: float = HASS_CHANGE_DEBOUNCE_SECONDS,
         max_wait_seconds: float = HASS_CHANGE_MAX_WAIT_SECONDS,
@@ -314,6 +319,8 @@ class HomeAssistantNames:
         self.websocket_url = hass_websocket_url(url)
         self._basic_auth = hass_basic_auth(url)
         self._request_timeout = request_timeout
+        # Connecting, logging in and subscribing have request_timeout; each read has read_timeout, which defaults to it
+        self._read_timeout = request_timeout if read_timeout is None else read_timeout
         self._retry_seconds = retry_seconds
         self._debounce_seconds = debounce_seconds
         self._max_wait_seconds = max_wait_seconds
@@ -362,6 +369,7 @@ class HomeAssistantNames:
                         websocket,
                         self._token,
                         request_timeout=self._request_timeout,
+                        read_timeout=self._read_timeout,
                         debounce_seconds=self._debounce_seconds,
                         max_wait_seconds=self._max_wait_seconds,
                         refresh_seconds=self._refresh_seconds,
@@ -435,6 +443,7 @@ class _Session:
         token: str,
         *,
         request_timeout: float,
+        read_timeout: float,
         debounce_seconds: float,
         max_wait_seconds: float,
         refresh_seconds: float,
@@ -442,6 +451,7 @@ class _Session:
         self._websocket = websocket
         self._token = token
         self._request_timeout = request_timeout
+        self._read_timeout = read_timeout
         self._debounce_seconds = debounce_seconds
         self._max_wait_seconds = max_wait_seconds
         self._refresh_seconds = refresh_seconds
@@ -455,7 +465,7 @@ class _Session:
                 await self._command("subscribe_events", event_type=event_type)
         while True:
             self._changed = False
-            async with asyncio.timeout(self._request_timeout):
+            async with asyncio.timeout(self._read_timeout):
                 names = await self._read_names()
             yield names
             # A change that arrived during the read, or one within refresh_seconds, is read once the burst it is part of

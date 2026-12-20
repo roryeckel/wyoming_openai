@@ -541,9 +541,11 @@ def test_parse_hass_names_counts_a_floor_as_used_by_the_entities_of_its_areas():
 def test_parse_hass_names_puts_aliases_in_a_stable_order():
     """Test aliases, which Home Assistant keeps as a set, follow the name in the same order every time."""
     states = _entity_states([("light.lamp", "Lamp")])
-    for aliases in (["Zed", "alpha", "Mid", " "], ["Mid", "Zed", "alpha"]):
+    shuffled = ["Zed", "alpha", "Mid", " ", "DESK", "Desk", "beta"]
+    for aliases in (shuffled, list(reversed(shuffled))):
         names = parse_hass_names(["light.lamp"], states, {"light.lamp": {"aliases": aliases}}, [], [], [])
-        assert names == (("Lamp", "alpha", "Mid", "Zed"),)
+        # Aliases that differ only in case still have one order, DESK before Desk
+        assert names == (("Lamp", "alpha", "beta", "DESK", "Desk", "Mid", "Zed"),)
 
 
 def test_parse_hass_names_rejects_an_unexpected_reply():
@@ -943,12 +945,15 @@ async def test_reports_a_server_that_stops_answering_during_a_read(fake_hass, wa
     fake_hass.stall = "get_states"
 
     with caplog.at_level(logging.WARNING, logger="wyoming_openai.home_assistant"):
-        names = watch(request_timeout=0.3)
+        # Plenty of time to connect, log in and subscribe, on any machine; only the read has the short limit
+        names = watch(request_timeout=10, read_timeout=0.3)
         await until(lambda: "TimeoutError" in caplog.text)
 
     assert names.names == ()
     # It had logged in and subscribed, so it was the read that timed out
-    assert "homeassistant/expose_entity/list" in [command["type"] for command in fake_hass.commands]
+    command_types = [command["type"] for command in fake_hass.commands]
+    assert "homeassistant/expose_entity/list" in command_types
+    assert "get_states" in command_types
 
 
 @pytest.mark.asyncio
