@@ -1,10 +1,17 @@
 import hashlib
+import random
 from importlib import resources
 
 import pytest
 
 import wyoming_openai
-from wyoming_openai.whisper_tokens import count_whisper_tokens, load_vocabulary, split_pieces
+from wyoming_openai.whisper_tokens import (
+    _ranks,
+    count_whisper_tokens,
+    load_vocabulary,
+    max_token_bytes,
+    split_pieces,
+)
 
 # What Whisper's multilingual tokenizer makes of these, with the space it puts before a prompt
 WHISPER_TOKENS = [
@@ -60,11 +67,55 @@ def test_counts_tokens(text, tokens):
         ("  lead", [" ", " lead"]),
         ("tab\there", ["tab", "\t", "here"]),
         ("end  ", ["end", "  "]),
+        # The separators str.isspace() takes for whitespace are not whitespace to the tokenizer
+        ("a\x1cb \x1d", ["a", "\x1c", "b", " \x1d"]),
         ("", []),
     ],
 )
 def test_split_pieces(text, pieces):
     assert split_pieces(text) == pieces
+
+
+def _merged_one_pair_at_a_time(piece: str) -> int:
+    """The tokens of a piece by the plain algorithm: scan every pair, merge the leftmost of the lowest rank, repeat."""
+    ranks = _ranks()
+    parts = [bytes([byte]) for byte in piece.encode("utf-8")]
+    while len(parts) > 1:
+        best_rank, best_index = None, 0
+        for index in range(len(parts) - 1):
+            rank = ranks.get(parts[index] + parts[index + 1])
+            if rank is not None and (best_rank is None or rank < best_rank):
+                best_rank, best_index = rank, index
+        if best_rank is None:
+            break
+        parts[best_index : best_index + 2] = [parts[best_index] + parts[best_index + 1]]
+    return len(parts)
+
+
+def test_counts_a_piece_as_merging_one_pair_at_a_time_does():
+    """Test the heap of pairs gives the tokens of the plain algorithm, also for runs where equal pairs overlap."""
+    randomness = random.Random(138)
+    alphabets = ["ab", "aaab", "the", "Schlafzim", "кухня", "客厅灯房", "-_=", "0123456789"]
+    for _ in range(400):
+        alphabet = randomness.choice(alphabets)
+        piece = "".join(randomness.choice(alphabet) for _ in range(randomness.randint(1, 60)))
+        # Letters, numbers and other characters are pieces of their own, so each of these is a single piece
+        assert split_pieces(piece) == [piece]
+        assert count_whisper_tokens(piece) == _merged_one_pair_at_a_time(piece), piece
+
+
+def test_counts_a_very_long_piece_without_scanning_it_for_every_merge():
+    """Test a name of 100,000 letters, which a client can send, is counted: scanned for every merge it took minutes."""
+    assert count_whisper_tokens("a" * 100_000) == 25_000
+
+
+def test_counts_a_lone_surrogate_in_the_bytes_it_would_have():
+    # JSON can carry one, and it has no UTF-8 encoding
+    assert count_whisper_tokens("a\ud800b") == 5
+
+
+def test_no_token_is_longer_than_the_longest():
+    assert max_token_bytes() == 33
 
 
 def test_the_vocabulary_is_the_one_openai_whisper_ships():

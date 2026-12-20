@@ -21,7 +21,7 @@ from .const import (
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MIN_SPEED,
 )
-from .whisper_tokens import count_whisper_tokens
+from .whisper_tokens import count_whisper_tokens, max_token_bytes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -396,8 +396,19 @@ class PromptBudget:
 
     @property
     def min_name_cost(self) -> int:
-        """The least a name can take: a single character, with what goes around it."""
-        return self.name_cost("a")
+        """The least a name can take: a character with what goes around it, which Whisper can make one token of."""
+        return 3 if self.unit is PromptUnit.CHARS else 1
+
+    @property
+    def max_name_length(self) -> int | None:
+        """
+        The characters past which a name cannot fit a limit in Whisper tokens, whose longest token has so many bytes,
+        so it is left out without being counted: counting takes longer than a client's name should be able to make it.
+        None when any length can fit, or is counted at no cost.
+        """
+        if self.unit is PromptUnit.CHARS or not self.limit:
+            return None
+        return self.limit * max_token_bytes()
 
 
 def _part_cost(part: str, whisper_tokens: bool) -> int:
@@ -460,8 +471,9 @@ def build_prompt(prefix: str | None, groups: Iterable[NameGroup], budget: Prompt
 def build_keywords(groups: Iterable[NameGroup], budget: PromptBudget) -> list[str]:
     """
     The `keywords` of an OpenAI transcription: the names of the groups that fit in the budget, or of every group when
-    it has no limit, picked and counted as build_prompt does for a prompt without a prefix, without the characters
-    OpenAI rejects the whole request for: angle brackets and line breaks.
+    it has no limit, picked as build_prompt picks them and counted as in a prompt without a prefix, each with the ", "
+    that would follow it there, without the characters OpenAI rejects the whole request for: angle brackets and line
+    breaks.
     """
     safe_groups = (
         tuple(_KEYWORD_REJECTED_CHARACTERS.sub(" ", name) for name in group if isinstance(name, str))
@@ -478,6 +490,7 @@ def _select_groups(groups: Iterable[NameGroup], budget: PromptBudget, used: int)
     """
     limit = budget.limit
     min_name_cost = budget.min_name_cost
+    max_name_length = budget.max_name_length
     whisper_tokens = budget.unit is PromptUnit.WHISPER_TOKENS
     seen: set[str] = set()
     chosen: list[list[str]] = []
@@ -485,11 +498,23 @@ def _select_groups(groups: Iterable[NameGroup], budget: PromptBudget, used: int)
         if limit and limit - used < min_name_cost:
             break  # No name fits in what is left
         unique: dict[str, tuple[str, int]] = {}
+        fits = True
         for name in group:
-            if isinstance(name, str) and (named := _name_cost(name, whisper_tokens)) is not None:
-                if (key := named[0].casefold()) not in seen:
-                    unique.setdefault(key, named)
-        if not unique:
+            if not isinstance(name, str):
+                continue
+            if not limit:
+                # Nothing to count in Whisper tokens without a limit
+                named = _name_cost(name, False)
+            elif max_name_length is not None and len(name) > max_name_length:
+                if (cleaned := clean_name(name)) is not None and len(cleaned) > max_name_length:
+                    fits = False
+                    break
+                named = _name_cost(name, whisper_tokens)
+            else:
+                named = _name_cost(name, whisper_tokens)
+            if named is not None and (key := named[0].casefold()) not in seen:
+                unique.setdefault(key, named)
+        if not fits or not unique:
             continue
         cost = sum(name_cost for _, name_cost in unique.values())
         if limit and used + cost > limit:

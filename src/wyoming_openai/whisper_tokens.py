@@ -9,6 +9,7 @@ tokenizers of their own, which is what --stt-prompt-max-chars is for.
 
 import base64
 import functools
+import heapq
 import unicodedata
 from importlib import resources
 
@@ -72,21 +73,49 @@ def load_vocabulary() -> None:
     _ranks()
 
 
+@functools.cache
+def max_token_bytes() -> int:
+    """The bytes of the longest token: a text of more than this many bytes for each token of a limit cannot fit it."""
+    return max(map(len, _ranks()))
+
+
 @functools.lru_cache(maxsize=16384)
 def _piece_tokens(piece: str) -> int:
     """How many tokens byte pair encoding makes of a piece. Names repeat their words, so each piece is encoded once."""
     ranks = _ranks()
-    parts = [bytes([byte]) for byte in piece.encode("utf-8")]
-    while len(parts) > 1:
-        best_rank, best_index = None, 0
-        for index in range(len(parts) - 1):
-            rank = ranks.get(parts[index] + parts[index + 1])
-            if rank is not None and (best_rank is None or rank < best_rank):
-                best_rank, best_index = rank, index
-        if best_rank is None:
-            break
-        parts[best_index : best_index + 2] = [parts[best_index] + parts[best_index + 1]]
-    return len(parts)
+    # A lone surrogate, which JSON can carry, is counted in the bytes it would have
+    parts = [bytes([byte]) for byte in piece.encode("utf-8", "surrogatepass")]
+    tokens = len(parts)
+    # The pair with the lowest rank is merged first, and the leftmost of equals, until no pair is a token. The pairs
+    # wait in a heap, so a long piece is not scanned once for every merge. A merged part keeps the place of its left
+    # half, and a pair whose halves have since merged with something is no longer there when its turn comes
+    following = list(range(1, tokens + 1))
+    preceding = list(range(-1, tokens - 1))
+    merged_away = [False] * tokens
+    pairs: list[tuple[int, int, bytes, bytes]] = []
+
+    def add_pair(index: int) -> None:
+        after = following[index]
+        if after < len(parts) and (rank := ranks.get(parts[index] + parts[after])) is not None:
+            heapq.heappush(pairs, (rank, index, parts[index], parts[after]))
+
+    for index in range(tokens - 1):
+        add_pair(index)
+    while pairs:
+        _, index, left, right = heapq.heappop(pairs)
+        after = following[index]
+        if merged_away[index] or after >= len(parts) or parts[index] != left or parts[after] != right:
+            continue
+        parts[index] = left + right
+        merged_away[after] = True
+        following[index] = following[after]
+        if following[after] < len(parts):
+            preceding[following[after]] = index
+        tokens -= 1
+        if preceding[index] >= 0:
+            add_pair(preceding[index])
+        add_pair(index)
+    return tokens
 
 
 def count_whisper_tokens(text: str) -> int:

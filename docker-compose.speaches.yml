@@ -17,8 +17,8 @@ services:
       # prompt tokens. For a model that is not Whisper, set STT_PROMPT_MAX_CHARS instead
       STT_PROMPT_MAX_WHISPER_TOKENS: "200"
       # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this. A prompt does not help
-      # Distil-Whisper, so switch to a standard Whisper model, such as Systran/faster-whisper-large-v3, here and in
-      # the speaches service
+      # Distil-Whisper, and a long one can make it write a command twice, so switch to a standard Whisper model,
+      # such as Systran/faster-whisper-large-v3, here and in the speaches service
       # STT_HASS_URL: "http://homeassistant.local:8123"
       STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}
       TTS_OPENAI_URL: http://speaches:8000/v1

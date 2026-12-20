@@ -39,6 +39,8 @@ from wyoming_openai.utilities import (
 )
 from wyoming_openai.whisper_tokens import count_whisper_tokens
 
+import wyoming_openai.utilities as utilities_module  # isort: skip
+
 
 @pytest.mark.parametrize(
     ("requested", "advertised", "expected"),
@@ -712,20 +714,20 @@ def test_build_prompt_and_keywords_take_every_name_with_no_limit(budget):
         # The "." a prefix is ended with counts too
         ("Smart home commands", chars(23), True),
         ("Smart home commands", chars(22), False),
-        # In Whisper tokens, a name adds 2 at least, and "Smart home commands." takes 4
-        (None, whisper_tokens(2), True),
-        (None, whisper_tokens(1), False),
-        ("Smart home commands.", whisper_tokens(6), True),
-        ("Smart home commands.", whisper_tokens(5), False),
-        ("Smart home commands", whisper_tokens(5), False),
+        # In Whisper tokens, a name adds 1 at least, as " »." is one, and "Smart home commands." takes 4
+        (None, whisper_tokens(1), True),
+        ("Smart home commands.", whisper_tokens(5), True),
+        ("Smart home commands.", whisper_tokens(4), False),
+        ("Smart home commands", whisper_tokens(4), False),
         ("A long prompt", chars(0), True),
         ("A long prompt", whisper_tokens(0), True),
     ],
 )
 def test_prompt_has_room_for_names(prefix, budget, has_room):
     assert prompt_has_room_for_names(prefix, budget) is has_room
-    # It agrees with the prompt that is built from the smallest name
-    assert (build_prompt(prefix, [("a",)], budget) != prefix) is has_room
+    # It agrees with the prompt that is built from the smallest name: a letter, or for Whisper a mark
+    smallest = "a" if budget.unit is PromptUnit.CHARS else "»"
+    assert (build_prompt(prefix, [(smallest,)], budget) != prefix) is has_room
 
 
 @pytest.mark.parametrize("budget", [chars, whisper_tokens])
@@ -767,6 +769,31 @@ def test_a_whisper_token_budget_is_counted_as_whisper_counts_the_prompt(language
     prompt = build_prompt(prefix, _numbered_groups(NAME_LISTS[language]), whisper_tokens(limit))
     assert prompt is not None and prompt != prefix
     assert limit - 25 <= count_whisper_tokens(f" {prompt}") <= limit
+
+
+def test_a_name_too_long_to_fit_a_whisper_token_budget_is_left_out_without_being_counted(monkeypatch):
+    """Test a name of more bytes than the limit's tokens can hold, as a client can send, costs no counting."""
+    counted = []
+    real_count = utilities_module.count_whisper_tokens
+
+    def counting(text):
+        counted.append(len(text))
+        return real_count(text)
+
+    monkeypatch.setattr(utilities_module, "count_whisper_tokens", counting)
+    # 10 tokens hold 330 bytes at most. The first name is too long even with its whitespace collapsed, and the
+    # second, not seen before either, is short once it is
+    long_name, padded_name = "x" * 331, f"Lamp{' ' * 400}7"
+    groups = [("Kitchen", long_name), (padded_name,), ("Fan",)]
+
+    assert build_prompt(None, groups, whisper_tokens(10)) == "Lamp 7, Fan."
+    assert max(counted) < 331
+    # Without a limit every name is taken, and none is counted
+    counted.clear()
+    assert build_prompt(None, groups, whisper_tokens(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
+    assert counted == []
+    # A limit in characters has no such length: it only measures
+    assert build_prompt(None, groups, chars(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
 
 
 def test_a_whisper_token_budget_counts_the_period_that_ends_the_list():

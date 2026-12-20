@@ -561,9 +561,10 @@ async def main():
                 stt_prompt_budget.limit,
                 WHISPER_MAX_PROMPT_TOKENS,
             )
+    names_on = stt_prompt_budget is not None and names_asked_for
+    if names_on and stt_prompt_budget is not None and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS:
         # Now, so the first transcription does not wait for it
         load_vocabulary()
-    names_on = stt_prompt_budget is not None and names_asked_for
     for model_name in sorted(stt_model_names):
         if names_on and DISTIL_WHISPER_MODEL_NAME_PART in model_name.casefold():
             _logger.warning(
@@ -609,8 +610,9 @@ async def main():
             and not prompt_has_room_for_names(args.stt_prompt, stt_prompt_budget)
         ):
             _logger.warning(
-                "--stt-prompt (STT_PROMPT) leaves no room for names in the limit of %d %s, so no names are added to "
-                "the STT prompt; raise the limit, or set it to 0 for none",
+                "%s no room for a name in the limit of %d %s, so no names are added to the STT prompt; raise the "
+                "limit, or set it to 0 for none",
+                "--stt-prompt (STT_PROMPT) leaves" if args.stt_prompt else "There is",
                 stt_prompt_budget.limit,
                 stt_prompt_budget.unit.value,
             )

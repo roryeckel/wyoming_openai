@@ -1626,10 +1626,10 @@ async def test_main_warns_of_names_for_a_distil_whisper_model(monkeypatch, caplo
     ("cli_args", "backend", "warned"),
     [
         # STT_PROMPT, of 34 characters and 7 Whisper tokens, takes the whole budget but for a name's worth
-        (["--stt-prompt-max-whisper-tokens", "8"], None, True),
+        (["--stt-prompt-max-whisper-tokens", "7"], None, True),
         (["--stt-prompt-max-chars", "36"], None, True),
         # A budget with room for a name, or no limit
-        (["--stt-prompt-max-whisper-tokens", "9"], None, False),
+        (["--stt-prompt-max-whisper-tokens", "8"], None, False),
         (["--stt-prompt-max-chars", "37"], None, False),
         (["--stt-prompt-max-whisper-tokens", "0"], None, False),
         (["--stt-prompt-max-chars", "0"], None, False),
@@ -1651,7 +1651,7 @@ async def test_main_warns_when_stt_prompt_leaves_no_room_for_names(monkeypatch, 
             backend=main_module.OpenAIBackend[backend] if backend else None,
         )
 
-    assert ("leaves no room for names" in caplog.text) is warned
+    assert ("leaves no room for a name" in caplog.text) is warned
 
 
 @pytest.mark.asyncio
@@ -1699,6 +1699,76 @@ async def test_main_warns_of_names_without_a_limit_and_adds_none(monkeypatch, ca
     if warned:
         # Home Assistant is not connected to for names that would not be used
         assert (names, budget, started) == (None, None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "loaded"),
+    [
+        # Read at startup, so the first transcription does not wait for it, when it is going to be used
+        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "200"], True),
+        (["--stt-prompt-max-whisper-tokens", "200"], False),
+        (["--stt-transcript-names", "--stt-prompt-max-chars", "500"], False),
+        (["--stt-transcript-names"], False),
+    ],
+)
+async def test_main_reads_whispers_vocabulary_at_startup_when_names_are_counted_with_it(monkeypatch, cli_args, loaded):
+    load_vocabulary = Mock()
+    monkeypatch.setattr(main_module, "load_vocabulary", load_vocabulary)
+
+    await _capture_hass_settings(monkeypatch, *cli_args)
+
+    assert load_vocabulary.called is loaded
+
+
+@pytest.mark.asyncio
+async def test_main_says_nothing_of_names_without_stt_or_of_a_model_that_gets_none(monkeypatch, caplog):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    # Names without a limit are not added, so a Distil-Whisper model is not warned about
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch, "--stt-models", "Systran/faster-distil-whisper-small.en", "--stt-transcript-names"
+        )
+    assert "turned on without a limit" in caplog.text
+    assert "looks like a Distil-Whisper model" not in caplog.text
+
+    # A server without STT has no prompt to add names to
+    caplog.clear()
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-transcript-names"])
+    with caplog.at_level(logging.WARNING):
+        await main()
+    assert "No STT or TTS models specified" in caplog.text
+    assert "turned on without a limit" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_main_reads_the_prompt_budget_from_the_environment(monkeypatch, capsys):
+    # A blank value is unset, as for the other settings, so the other limit can be given
+    monkeypatch.setenv("STT_PROMPT_MAX_CHARS", " ")
+    monkeypatch.setenv("STT_PROMPT_MAX_WHISPER_TOKENS", "120")
+    _, budget, _ = await _capture_hass_settings(monkeypatch)
+    assert budget == PromptBudget(PromptUnit.WHISPER_TOKENS, 120)
+
+    # Both set is refused, whichever way each was given
+    monkeypatch.setenv("STT_PROMPT_MAX_CHARS", "500")
+    for cli_args in ([], ["--stt-prompt-max-whisper-tokens", "200"]):
+        monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1", *cli_args])
+        with pytest.raises(SystemExit) as exc_info:
+            await main()
+        assert exc_info.value.code == 2
+        assert "set only one of them" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_main_warns_of_a_limit_too_small_for_a_name_without_blaming_a_prompt(monkeypatch, caplog):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(monkeypatch, "--stt-transcript-names", "--stt-prompt-max-chars", "1")
+
+    assert "There is no room for a name in the limit of 1 characters" in caplog.text
+    assert "--stt-prompt (STT_PROMPT) leaves" not in caplog.text
 
 
 @pytest.mark.asyncio
