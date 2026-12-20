@@ -784,6 +784,8 @@ async def test_reconnects_and_keeps_the_names_while_disconnected(fake_hass, watc
     await until(lambda: names.names == EXPECTED_NAMES)
 
     with caplog.at_level(logging.INFO, logger="wyoming_openai.home_assistant"):
+        # Only what is logged from here on counts, whatever level the log had during the first read
+        caplog.clear()
         await fake_hass.disconnect()
         await until(lambda: "No connection to Home Assistant" in caplog.text)
         assert names.names == EXPECTED_NAMES

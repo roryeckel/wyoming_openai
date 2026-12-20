@@ -788,9 +788,10 @@ def test_a_name_too_long_to_fit_a_whisper_token_budget_is_left_out_without_being
 
     assert build_prompt(None, groups, whisper_tokens(10)) == "Lamp 7, Fan."
     assert max(counted) < 331
-    # Without a limit every name is taken, and none is counted
+    # Without a limit every name is taken, and nothing is counted, the prefix neither
     counted.clear()
     assert build_prompt(None, groups, whisper_tokens(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
+    assert build_prompt("Commands", [("Fan",)], whisper_tokens(0)) == "Commands. Fan."
     assert counted == []
     # A limit in characters has no such length: it only measures
     assert build_prompt(None, groups, chars(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."

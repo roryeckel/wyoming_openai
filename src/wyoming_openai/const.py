@@ -74,6 +74,10 @@ OPENAI_SPEECH_ONLY_TTS_VOICES = tuple(
 # useful names; a budget in Whisper tokens (see utilities.PromptBudget) is checked against this, and one in characters
 # is not. The proxy has no default budget, since the right one depends on a model it only knows by name
 WHISPER_MAX_PROMPT_TOKENS = 223
+# The most a transcribe may bring in transcript_names and transcript_terms together; the rest is left out. A
+# Wyoming event has no size limit, and each name is cleaned and counted on the event loop for every transcription
+MAX_TRANSCRIPT_NAMES = 1000
+MAX_TRANSCRIPT_NAMES_CHARACTERS = 20_000
 HASS_REQUEST_TIMEOUT = 10.0  # Seconds to connect to Home Assistant, or to read the names from it
 HASS_CLOSE_TIMEOUT = 2.0  # Seconds to wait for Home Assistant to close the websocket, so it cannot hold up shutdown
 HASS_RETRY_SECONDS = 30.0  # Seconds before connecting to Home Assistant again after the connection failed

@@ -1708,6 +1708,8 @@ async def test_main_warns_of_names_without_a_limit_and_adds_none(monkeypatch, ca
         # Read at startup, so the first transcription does not wait for it, when it is going to be used
         (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "200"], True),
         (["--stt-prompt-max-whisper-tokens", "200"], False),
+        # Nothing is counted without a limit
+        (["--stt-transcript-names", "--stt-prompt-max-whisper-tokens", "0"], False),
         (["--stt-transcript-names", "--stt-prompt-max-chars", "500"], False),
         (["--stt-transcript-names"], False),
     ],
@@ -1767,8 +1769,33 @@ async def test_main_warns_of_a_limit_too_small_for_a_name_without_blaming_a_prom
     with caplog.at_level(logging.WARNING):
         await _run_main_and_capture_handler_kwargs(monkeypatch, "--stt-transcript-names", "--stt-prompt-max-chars", "1")
 
-    assert "There is no room for a name in the limit of 1 characters" in caplog.text
+    assert "There is no room for a name in the limit (characters: 1)" in caplog.text
     assert "--stt-prompt (STT_PROMPT) leaves" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "backend", "blamed"),
+    [
+        # A prompt of nothing but spaces takes no room, so it is not what leaves none
+        (["--stt-prompt", "  ", "--stt-prompt-max-chars", "1"], None, "There is"),
+        # A limit too small for any name leaves a model that takes keywords without names too
+        (["--stt-prompt-max-chars", "1", "--stt-models", "gpt-transcribe"], "OPENAI", "There is"),
+        (["--stt-prompt", "Smart home.", "--stt-prompt-max-chars", "13"], None, "--stt-prompt (STT_PROMPT) leaves"),
+    ],
+)
+async def test_main_says_what_leaves_no_room_for_a_name(monkeypatch, caplog, cli_args, backend, blamed):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch,
+            "--stt-transcript-names",
+            *cli_args,
+            backend=main_module.OpenAIBackend[backend] if backend else None,
+        )
+
+    assert f"{blamed} no room for a name in the limit" in caplog.text
 
 
 @pytest.mark.asyncio

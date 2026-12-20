@@ -10217,6 +10217,45 @@ async def test_http_transcription_adds_no_names_without_a_budget(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("names", "terms", "taken"),
+    [
+        # No more than 1,000 names, of both fields together
+        ([f"Name {number}" for number in range(990)], [f"Term {number}" for number in range(20)], 1000),
+        # Nor more than 20,000 characters: 20 names of 999, and not the one that passes it
+        (["x" * 999] * 21, ["Term"], 20),
+        (["x" * 20_001, "Lamp"], [], 0),
+        # What is not a name is not counted
+        ([3, None, "Lamp"], "Fan", 1),
+    ],
+)
+async def test_transcribe_takes_a_limited_number_of_names(enhanced_handler, caplog, names, terms, taken):
+    """Test a client cannot have any number of names counted for every transcription."""
+    enhanced_handler._stt_transcript_names = True
+
+    transcribe = {"name": "whisper-1", "transcript_names": names, "transcript_terms": terms}
+    with caplog.at_level(logging.WARNING, logger="wyoming_openai.handler"):
+        assert await enhanced_handler.handle_event(Event(type="transcribe", data=transcribe))
+
+    everything = [(name,) for name in [*names, *(terms if isinstance(terms, list) else [])] if isinstance(name, str)]
+    assert enhanced_handler._current_bias_names == tuple(everything[:taken])
+    assert ("Transcribe has more names than" in caplog.text) is (taken < len(everything))
+
+
+@pytest.mark.asyncio
+async def test_http_transcription_without_names_does_not_count_the_prompt(enhanced_handler, mock_info, mock_clients):
+    """Test STT_PROMPT alone is sent as it is, without Whisper's vocabulary being read to count it."""
+    stt_client, _ = mock_clients
+    mock_info.asr[0].models[0].name = "whisper-1"
+    enhanced_handler._stt_prompt_budget = PromptBudget(PromptUnit.WHISPER_TOKENS, 2)
+
+    with patch("wyoming_openai.utilities.count_whisper_tokens", side_effect=AssertionError("counted")):
+        call_args = await _transcribe_over_http(enhanced_handler, stt_client, "whisper-1")
+
+    assert call_args["prompt"] == "Test prompt"
+
+
+@pytest.mark.asyncio
 async def test_http_transcription_counts_the_names_in_whisper_tokens(enhanced_handler, mock_info, mock_clients):
     """Test a budget in Whisper tokens fills the prompt to what Whisper makes of it, with the space before it."""
     stt_client, _ = mock_clients

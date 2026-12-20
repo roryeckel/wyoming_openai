@@ -40,6 +40,8 @@ from .concurrency import ConcurrencyLimit, ConcurrencySlot
 from .const import (
     DEFAULT_AUDIO_CHANNELS,
     DEFAULT_AUDIO_WIDTH,
+    MAX_TRANSCRIPT_NAMES,
+    MAX_TRANSCRIPT_NAMES_CHARACTERS,
     OPENAI_KEYWORD_STT_MODEL_PREFIXES,
     OPENAI_PLURAL_LANGUAGE_STT_MODEL_PREFIXES,
     OPENAI_PROMPTLESS_REALTIME_STT_MODEL_PREFIXES,
@@ -668,9 +670,24 @@ class OpenAIEventHandler(AsyncEventHandler):
                     "Ignoring Transcribe fields transcript_names and transcript_terms: --stt-transcript-names is off"
                 )
             return ()
-        return tuple(
-            (name,) for field in fields if isinstance(field, list) for name in field if isinstance(name, str)
-        )
+        names: list[NameGroup] = []
+        characters = 0
+        for sent in fields:
+            for name in sent if isinstance(sent, list) else ():
+                if not isinstance(name, str):
+                    continue
+                characters += len(name)
+                if len(names) == MAX_TRANSCRIPT_NAMES or characters > MAX_TRANSCRIPT_NAMES_CHARACTERS:
+                    # Each name is counted for every transcription, so a client cannot send any number of them
+                    _LOGGER.warning(
+                        "Transcribe has more names than the %d names or %d characters taken: using the first %d",
+                        MAX_TRANSCRIPT_NAMES,
+                        MAX_TRANSCRIPT_NAMES_CHARACTERS,
+                        len(names),
+                    )
+                    return tuple(names)
+                names.append((name,))
+        return tuple(names)
 
     def _apply_transcribe_to_audio_stream(
         self, audio_stream: _AudioStreamState, model: AsrModel, language: str | None
@@ -1083,11 +1100,10 @@ class OpenAIEventHandler(AsyncEventHandler):
             if groups:
                 _LOGGER.debug("Leaving the names out of the STT prompt: %s takes no prompt", model.name)
             return self._stt_prompt, None
-        if budget is None:
+        if budget is None or not groups:
             return self._stt_prompt, None
         prompt = build_prompt(self._stt_prompt, groups, budget)
-        if groups:
-            _LOGGER.debug("STT prompt: %s", prompt)
+        _LOGGER.debug("STT prompt: %s", prompt)
         return prompt, None
 
     def _get_realtime_transcription_session(

@@ -562,7 +562,12 @@ async def main():
                 WHISPER_MAX_PROMPT_TOKENS,
             )
     names_on = stt_prompt_budget is not None and names_asked_for
-    if names_on and stt_prompt_budget is not None and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS:
+    if (
+        names_on
+        and stt_prompt_budget is not None
+        and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS
+        and stt_prompt_budget.limit
+    ):
         # Now, so the first transcription does not wait for it
         load_vocabulary()
     for model_name in sorted(stt_model_names):
@@ -603,19 +608,22 @@ async def main():
         keyword_models_only = stt_client.backend == OpenAIBackend.OPENAI and all(
             model_name.startswith(OPENAI_KEYWORD_STT_MODEL_PREFIXES) for model_name in stt_model_names
         )
-        if (
-            names_on
-            and stt_prompt_budget is not None
-            and not keyword_models_only
-            and not prompt_has_room_for_names(args.stt_prompt, stt_prompt_budget)
-        ):
-            _logger.warning(
-                "%s no room for a name in the limit of %d %s, so no names are added to the STT prompt; raise the "
-                "limit, or set it to 0 for none",
-                "--stt-prompt (STT_PROMPT) leaves" if args.stt_prompt else "There is",
-                stt_prompt_budget.limit,
-                stt_prompt_budget.unit.value,
-            )
+        if names_on and stt_prompt_budget is not None:
+            # A limit too small for any name leaves keywords without names too
+            if not prompt_has_room_for_names(None, stt_prompt_budget):
+                no_room = "There is"
+            elif not keyword_models_only and not prompt_has_room_for_names(args.stt_prompt, stt_prompt_budget):
+                no_room = "--stt-prompt (STT_PROMPT) leaves"
+            else:
+                no_room = None
+            if no_room is not None:
+                _logger.warning(
+                    "%s no room for a name in the limit (%s: %d), so no names are added; raise the limit, or set it "
+                    "to 0 for none",
+                    no_room,
+                    stt_prompt_budget.unit.value,
+                    stt_prompt_budget.limit,
+                )
 
     tts_client: CustomAsyncOpenAI | None = None
     if tts_requested:

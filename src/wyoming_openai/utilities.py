@@ -457,7 +457,8 @@ def build_prompt(prefix: str | None, groups: Iterable[NameGroup], budget: Prompt
     exactly as given.
     """
     head = _prompt_head(prefix)
-    chosen = _select_groups(groups, budget, used=budget.head_cost(head))
+    # Nothing is counted without a limit
+    chosen = _select_groups(groups, budget, used=budget.head_cost(head) if budget.limit else 0)
     while chosen:
         prompt = _join_prompt(head, [name for group in chosen for name in group])
         if not budget.limit or budget.prompt_cost(prompt) <= budget.limit:
