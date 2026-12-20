@@ -139,6 +139,12 @@ For example:
 
 ## 6. Run it
 
+For a change to the names that bias STT, turn names on first: the stack's proxies send none without a token
+for its Home Assistant. tests/README.md, "With names", has the two commands: `tests/ha_e2e/live_token.py`
+writes the token, and its file is passed with `--env-file` to every command that creates a proxy, of any
+lane. Check each proxy's log for `Read N names from Home Assistant` before trusting its run; a proxy created
+without the file sends no names, and the run then tests nothing of the change.
+
 Build the image from the branch, and run each lane in the plan with the
 commands in tests/README.md, "Home Assistant Live Tests". For each provider,
 start its engine if it runs locally (its file's `Engine:` line), then its

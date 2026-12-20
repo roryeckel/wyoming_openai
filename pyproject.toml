@@ -11,7 +11,9 @@ authors = [
 ]
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12"
-license = "Apache-2.0"
+# The package is Apache-2.0; the Whisper vocabulary in its assets is OpenAI's, under the MIT license
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "src/wyoming_openai/assets/LICENSE.whisper"]
 keywords = ["proxy", "tts", "openai", "home-assistant", "stt", "asr", "wyoming"]
 classifiers = [
     "Intended Audience :: Developers",
@@ -24,7 +26,8 @@ classifiers = [
 dependencies = [
     "openai[realtime]==3.44.0",
     # Realtime TTS reads its websocket without a receive-queue limit (max_queue=None), which needs 14.1 or later.
-    # The HA E2E harness passes proxy=None, which websockets only accepts in 15+.
+    # The Home Assistant names connection and the HA E2E harness pass proxy=None, which websockets only accepts
+    # in 15+.
     # openai[realtime] caps websockets at <16, so 15.0.1 is the newest version we can install.
     "websockets>=15.0.1,<16",
     # 1.12 ends a handler whose client sent a truncated or malformed event quietly; OpenAIEventHandler.run()

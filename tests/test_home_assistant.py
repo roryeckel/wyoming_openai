@@ -96,7 +96,7 @@ class FakeHomeAssistant:
         self.results = dict(RESULTS)
         self.errors = {}
         self.token = TOKEN
-        self.stall = False
+        self.stall: bool | str = False  # True, or the type of the one command that is never answered
         self.commands = []
         self.connections = []
         self.logins = 0
@@ -133,7 +133,7 @@ class FakeHomeAssistant:
             async for raw in websocket:
                 message = json.loads(raw)
                 self.commands.append(message)
-                if self.stall:
+                if self.stall is True or self.stall == message["type"]:
                     # Never answers, until the client gives up and closes the connection
                     await websocket.wait_closed()
                     return
@@ -524,6 +524,28 @@ def test_parse_hass_names_takes_the_area_of_a_parent_device(child_area_id, area)
     assert names[:2] == ((area,), ("Lamp",))
 
 
+def test_parse_hass_names_counts_a_floor_as_used_by_the_entities_of_its_areas():
+    """Test a floor whose areas hold no exposed entity comes after the entities, with those areas."""
+    states = _entity_states([("light.lamp", "Lamp")])
+    areas = [
+        {"area_id": "kitchen", "name": "Kitchen", "floor_id": "ground"},
+        {"area_id": "attic", "name": "Attic", "floor_id": "top"},
+    ]
+    floors = [{"floor_id": "ground", "name": "Ground Floor"}, {"floor_id": "top", "name": "Top Floor"}]
+
+    names = parse_hass_names(["light.lamp"], states, {"light.lamp": {"area_id": "kitchen"}}, [], areas, floors)
+
+    assert names == (("Kitchen",), ("Ground Floor",), ("Lamp",), ("Attic",), ("Top Floor",))
+
+
+def test_parse_hass_names_puts_aliases_in_a_stable_order():
+    """Test aliases, which Home Assistant keeps as a set, follow the name in the same order every time."""
+    states = _entity_states([("light.lamp", "Lamp")])
+    for aliases in (["Zed", "alpha", "Mid", " "], ["Mid", "Zed", "alpha"]):
+        names = parse_hass_names(["light.lamp"], states, {"light.lamp": {"aliases": aliases}}, [], [], [])
+        assert names == (("Lamp", "alpha", "Mid", "Zed"),)
+
+
 def test_parse_hass_names_rejects_an_unexpected_reply():
     with pytest.raises(KeyError):
         parse_hass_names(EXPOSED_IDS, [{"attributes": {}}], ENTRIES, DEVICES, AREAS, FLOORS)
@@ -911,7 +933,33 @@ async def test_reports_a_server_that_does_not_answer(fake_hass, watch, caplog):
 
     with caplog.at_level(logging.WARNING, logger="wyoming_openai.home_assistant"):
         watch(request_timeout=0.05)
-        await until(lambda: "(TimeoutError)" in caplog.text)
+        # Of the commands, or of the opening handshake on a machine too busy to finish it in time
+        await until(lambda: "TimeoutError" in caplog.text)
+
+
+@pytest.mark.asyncio
+async def test_reports_a_server_that_stops_answering_during_a_read(fake_hass, watch, caplog):
+    """Test a read that Home Assistant does not finish ends the connection with a report, and does not wait forever."""
+    fake_hass.stall = "get_states"
+
+    with caplog.at_level(logging.WARNING, logger="wyoming_openai.home_assistant"):
+        names = watch(request_timeout=0.3)
+        await until(lambda: "TimeoutError" in caplog.text)
+
+    assert names.names == ()
+    # It had logged in and subscribed, so it was the read that timed out
+    assert "homeassistant/expose_entity/list" in [command["type"] for command in fake_hass.commands]
+
+
+@pytest.mark.asyncio
+async def test_reads_a_reply_of_more_than_a_megabyte(fake_hass, watch):
+    """Test the states of a large home, which pass the websocket library's default limit for a message, are read."""
+    big = {"entity_id": "sensor.big", "state": "on", "attributes": {"note": "x" * 1_200_000}}
+    fake_hass.results["get_states"] = [*STATES, big]
+
+    names = watch()
+
+    await until(lambda: names.names == EXPECTED_NAMES)
 
 
 @pytest.mark.asyncio

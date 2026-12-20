@@ -214,10 +214,10 @@ The server accepts both command-line arguments and environment variables. Key co
 Unit tests run in the default run, one module per area. The main ones:
 - `test_handler.py`: Event handler logic
 - `test_compatibility.py`: Backend compatibility
-- `test_utilities.py`: Helper functions
+- `test_utilities.py`: Helper functions, and building the STT prompt and keywords within a budget
 - `test_wav.py`: WAV header parsing and framing
 - `test_whisper_tokens.py`: Whisper token counts
-- `test_home_assistant.py`: Home Assistant name reading (against a fake websocket server), ranking, and prompt building
+- `test_home_assistant.py`: Home Assistant name reading (against a fake websocket server) and ranking
 - `test_concurrency.py`: Request concurrency limits
 - `test_main.py`: CLI argument parsing and startup validation
 - `test_handler_workflows.py`: Whole STT and TTS workflows through the handler, with the backend mocked

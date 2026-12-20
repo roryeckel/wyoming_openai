@@ -553,15 +553,20 @@ async def main():
             )
         # Home Assistant is not connected to for names that would not be used
         hass_names = None
-    elif stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS:
-        if stt_prompt_budget.limit > WHISPER_MAX_PROMPT_TOKENS:
-            _logger.warning(
-                "--stt-prompt-max-whisper-tokens (STT_PROMPT_MAX_WHISPER_TOKENS) is %d, and Whisper keeps at most %d "
-                "prompt tokens: it drops the start of a longer prompt, with --stt-prompt and the most useful names",
-                stt_prompt_budget.limit,
-                WHISPER_MAX_PROMPT_TOKENS,
-            )
     names_on = stt_prompt_budget is not None and names_asked_for
+    # A limit that is set while names are off is not reported, this way or any other
+    if (
+        names_on
+        and stt_prompt_budget is not None
+        and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS
+        and stt_prompt_budget.limit > WHISPER_MAX_PROMPT_TOKENS
+    ):
+        _logger.warning(
+            "--stt-prompt-max-whisper-tokens (STT_PROMPT_MAX_WHISPER_TOKENS) is %d, and Whisper keeps at most %d "
+            "prompt tokens: it drops the start of a longer prompt, with --stt-prompt and the most useful names",
+            stt_prompt_budget.limit,
+            WHISPER_MAX_PROMPT_TOKENS,
+        )
     if (
         names_on
         and stt_prompt_budget is not None
