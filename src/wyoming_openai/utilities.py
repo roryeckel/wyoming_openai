@@ -435,17 +435,29 @@ def prompt_has_room_for_names(prefix: str | None, budget: PromptBudget) -> bool:
     return not budget.limit or budget.head_cost(_prompt_head(prefix)) + budget.min_name_cost <= budget.limit
 
 
-@functools.lru_cache(maxsize=8192)
+# A longer name is counted each time: the cache would otherwise keep whatever a client sends
+_CACHED_NAME_CHARACTERS = 200
+
+
 def _name_cost(name: str, whisper_tokens: bool) -> tuple[str, int] | None:
     """
     A name cleaned for the prompt and what it takes of a budget in Whisper tokens, or in characters, as
     PromptBudget.name_cost() counts it, or None when it is blank. The same names come with every transcription, so
-    each is cleaned and counted once.
+    each is cleaned and counted once, unless it is long.
     """
+    if len(name) <= _CACHED_NAME_CHARACTERS:
+        return _cached_name_cost(name, whisper_tokens)
+    return _uncached_name_cost(name, whisper_tokens)
+
+
+def _uncached_name_cost(name: str, whisper_tokens: bool) -> tuple[str, int] | None:
     cleaned = clean_name(name)
     if cleaned is None:
         return None
     return cleaned, _part_cost(f" {cleaned},", whisper_tokens)
+
+
+_cached_name_cost = functools.lru_cache(maxsize=8192)(_uncached_name_cost)
 
 
 def build_prompt(prefix: str | None, groups: Iterable[NameGroup], budget: PromptBudget) -> str | None:

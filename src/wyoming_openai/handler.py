@@ -680,7 +680,8 @@ class OpenAIEventHandler(AsyncEventHandler):
                 if len(names) == MAX_TRANSCRIPT_NAMES or characters > MAX_TRANSCRIPT_NAMES_CHARACTERS:
                     # Each name is counted for every transcription, so a client cannot send any number of them
                     _LOGGER.warning(
-                        "Transcribe has more names than the %d names or %d characters taken: using the first %d",
+                        "Transcribe has more names than are taken, which is %d names and %d characters at most: "
+                        "using the first %d, which come before that",
                         MAX_TRANSCRIPT_NAMES,
                         MAX_TRANSCRIPT_NAMES_CHARACTERS,
                         len(names),

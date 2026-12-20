@@ -10225,6 +10225,9 @@ async def test_http_transcription_adds_no_names_without_a_budget(
         # Nor more than 20,000 characters: 20 names of 999, and not the one that passes it
         (["x" * 999] * 21, ["Term"], 20),
         (["x" * 20_001, "Lamp"], [], 0),
+        # Exactly 20,000 are taken
+        (["x" * 1000] * 20, [], 20),
+        (["x" * 20_000], ["Lamp"], 1),
         # What is not a name is not counted
         ([3, None, "Lamp"], "Fan", 1),
     ],

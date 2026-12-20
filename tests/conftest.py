@@ -66,9 +66,9 @@ WYOMING_CONFIG_ENV_PREFIXES = ("STT_", "TTS_", "WYOMING_")
 @pytest.fixture(autouse=True)
 def _restore_root_logging() -> Generator[None, None, None]:
     """
-    Put the root logger back as a test found it. main() configures it, replacing its handlers and setting its level,
-    which would otherwise last into the tests that follow: one that runs after main() logged at INFO would capture
-    lines it expects not to.
+    Take what a test added to the root logger off it again, and put its level back. main() configures it,
+    replacing its handlers and setting its level, which would otherwise last into the tests that follow: one that runs
+    after main() logged at INFO would capture lines it expects not to. Handlers that main() removed are not put back.
     """
     root = logging.getLogger()
     level, handlers = root.level, list(root.handlers)

@@ -619,7 +619,7 @@ async def main():
             if no_room is not None:
                 _logger.warning(
                     "%s no room for a name in the limit (%s: %d), so no names are added; raise the limit, or set it "
-                    "to 0 for none",
+                    "to 0 for no limit",
                     no_room,
                     stt_prompt_budget.unit.value,
                     stt_prompt_budget.limit,

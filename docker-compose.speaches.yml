@@ -11,16 +11,13 @@ services:
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: http://speaches:8000/v1
       # STT_OPENAI_KEY: ${STT_OPENAI_KEY:-}  # Only for a server that checks one
-      STT_MODELS: "Systran/faster-distil-whisper-large-v3"
+      STT_MODELS: "deepdml/faster-whisper-large-v3-turbo-ct2"
       STT_BACKEND: "SPEACHES"
       # How much the names may add to the STT prompt, which is required for any to be added: Whisper keeps 223
-      # prompt tokens, and 200 suits a standard Whisper model. This example's Distil-Whisper model wrote
-      # commands twice from about 185, so it gets 150. For a model that is not Whisper, set
-      # STT_PROMPT_MAX_CHARS instead
-      STT_PROMPT_MAX_WHISPER_TOKENS: "150"
-      # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this. A prompt does not help
-      # Distil-Whisper, and a long one can make it write a command twice, so switch to a standard Whisper model,
-      # such as Systran/faster-whisper-large-v3, here and in the speaches service
+      # prompt tokens. For a model that is not Whisper, set STT_PROMPT_MAX_CHARS instead. Distil-Whisper models
+      # are not helped by the names, and wrote commands twice with 185 tokens of them or more
+      STT_PROMPT_MAX_WHISPER_TOKENS: "200"
+      # Home Assistant names for the STT prompt: set STT_HASS_TOKEN in .env, then this
       # STT_HASS_URL: "http://homeassistant.local:8123"
       STT_HASS_TOKEN: ${STT_HASS_TOKEN:-}
       TTS_OPENAI_URL: http://speaches:8000/v1
@@ -41,9 +38,9 @@ services:
     environment:
       enable_ui: False
       log_level: info
-      WHISPER__MODEL: Systran/faster-distil-whisper-large-v3
+      WHISPER__MODEL: deepdml/faster-whisper-large-v3-turbo-ct2
       WHISPER__compute_type: int8_float32
-      preload_models: '["Systran/faster-distil-whisper-large-v3", "speaches-ai/Kokoro-82M-v1.0-ONNX"]'
+      preload_models: '["deepdml/faster-whisper-large-v3-turbo-ct2", "speaches-ai/Kokoro-82M-v1.0-ONNX"]'
       SPEACHES_BASE_URL: http://speaches:8000
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

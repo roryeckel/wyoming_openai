@@ -79,9 +79,12 @@ def max_token_bytes() -> int:
     return max(map(len, _ranks()))
 
 
-@functools.lru_cache(maxsize=16384)
+# A longer piece is not a word that names share, and a client could fill the cache with such pieces
+_CACHED_PIECE_CHARACTERS = 64
+
+
 def _piece_tokens(piece: str) -> int:
-    """How many tokens byte pair encoding makes of a piece. Names repeat their words, so each piece is encoded once."""
+    """How many tokens byte pair encoding makes of a piece."""
     ranks = _ranks()
     # A lone surrogate, which JSON can carry, is counted in the bytes it would have
     parts = [bytes([byte]) for byte in piece.encode("utf-8", "surrogatepass")]
@@ -118,9 +121,16 @@ def _piece_tokens(piece: str) -> int:
     return tokens
 
 
+# Names repeat their words, so each piece is encoded once
+_cached_piece_tokens = functools.lru_cache(maxsize=16384)(_piece_tokens)
+
+
 def count_whisper_tokens(text: str) -> int:
     """
     How many tokens multilingual Whisper's tokenizer makes of a text, as given: Whisper puts a space before a prompt,
     which the caller adds.
     """
-    return sum(_piece_tokens(piece) for piece in split_pieces(text))
+    return sum(
+        (_cached_piece_tokens if len(piece) <= _CACHED_PIECE_CHARACTERS else _piece_tokens)(piece)
+        for piece in split_pieces(text)
+    )

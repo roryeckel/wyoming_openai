@@ -40,6 +40,7 @@ from wyoming_openai.utilities import (
 from wyoming_openai.whisper_tokens import count_whisper_tokens
 
 import wyoming_openai.utilities as utilities_module  # isort: skip
+import wyoming_openai.whisper_tokens as whisper_tokens_module  # isort: skip
 
 
 @pytest.mark.parametrize(
@@ -795,6 +796,31 @@ def test_a_name_too_long_to_fit_a_whisper_token_budget_is_left_out_without_being
     assert counted == []
     # A limit in characters has no such length: it only measures
     assert build_prompt(None, groups, chars(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
+
+
+def test_a_long_name_that_fits_a_whisper_token_budget_is_kept():
+    """Test the length past which a name is not counted leaves in the longest name that fits."""
+    # " disproportionately" is the vocabulary's longest token in characters: 199 of them, and the "." after
+    name = " ".join(["disproportionately"] * 199)
+    assert len(name) == 3780
+    assert count_whisper_tokens(f" {name}.") == 200
+    assert build_prompt(None, [(name,)], whisper_tokens(200)) == f"{name}."
+    assert build_prompt(None, [(name,)], whisper_tokens(199)) is None
+
+
+def test_long_names_and_pieces_are_not_kept_in_the_caches():
+    """Test a client's long names, each different, do not stay in memory."""
+    names_before = utilities_module._cached_name_cost.cache_info().currsize
+    pieces_before = whisper_tokens_module._cached_piece_tokens.cache_info().currsize
+    groups = [(f"{number}{'x' * 300}", f"y{number} {'z' * 100}") for number in range(20)]
+
+    for budget in (whisper_tokens(0), whisper_tokens(5000), chars(0), chars(5000)):
+        assert build_prompt(None, groups, budget) is not None
+
+    assert utilities_module._cached_name_cost.cache_info().currsize - names_before <= 2 * 20
+    # Of the short names, "y0" and so on are cached pieces, and the 100 letters after them are not
+    assert whisper_tokens_module._cached_piece_tokens.cache_info().currsize - pieces_before <= 2 * 20
+    assert count_whisper_tokens("z" * 100) == whisper_tokens_module._piece_tokens("z" * 100)
 
 
 def test_a_whisper_token_budget_counts_the_period_that_ends_the_list():

@@ -45,7 +45,7 @@ RESET_COMMAND = (
 LIVE_ENV = {
     "HA_E2E_BASE_URL": "http://127.0.0.1:8124",
     "HA_E2E_SPEACHES_URL": "http://127.0.0.1:8010/v1",
-    "HA_E2E_STT_MODEL": "Systran/faster-distil-whisper-large-v3",
+    "HA_E2E_STT_MODEL": "deepdml/faster-whisper-large-v3-turbo-ct2",
     "HA_E2E_STATE_DIR": str(PACKAGE_DIR / ".state" / "live"),
     "HA_E2E_ARTIFACT_DIR": str(PACKAGE_DIR / "artifacts"),
     "HA_E2E_WYOMING_PORT": "10300",
