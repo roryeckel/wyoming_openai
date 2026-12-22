@@ -108,9 +108,9 @@ HASS_NAME_EVENTS: dict[str, frozenset[str] | None] = {
     "floor_registry_updated": None,
     "homeassistant_started": None,
 }
-# Entities in these domains are named first, since they are the ones spoken commands control, except that a name with no
-# word of its own waits for the names of other domains that have one; the domains take turns, so a home with many lights
-# still gets its locks, switches and scenes into a short prompt
+# Entities in these domains are named first, since they are the ones spoken commands control, except that after one of
+# each domain, those without a new word wait for the entities of other domains with one; the domains take turns, so a
+# home with many lights still gets its locks, switches and scenes into a short prompt
 HASS_PRIORITY_DOMAINS = frozenset(
     {"light", "switch", "fan", "media_player", "climate", "scene", "todo", "cover", "lock"}
 )

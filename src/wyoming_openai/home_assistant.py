@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Collection, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator
 from typing import Any
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
@@ -47,6 +47,8 @@ _VARIATION_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE10)))
 _MACHINE_SYMBOL = re.compile(r"[_{}|<>\\]")
 # A model code: a word of capitals, digits and hyphens with 2 capitals and 3 digits or more in it
 _MODEL_CODE = re.compile(r"(?=(?:[^A-Z]*[A-Z]){2})(?=(?:[^0-9]*[0-9]){3})[A-Z0-9-]+")
+_DIGIT = re.compile(r"\d")
+_OUTER_DIGITS = re.compile(r"^\d+|\d+$")
 
 
 class HomeAssistantError(Exception):
@@ -137,18 +139,20 @@ def parse_hass_names(
     prompt:
 
     1. Areas and floors that hold an exposed entity
-    2. The first entity of each of HASS_PRIORITY_DOMAINS, which spoken commands usually control
-    3. Their other entities whose name has a word that no name placed before it has
-    4. Entities of every other domain, such as vacuums, scripts and sensors, whose name has such a word
-    5. The rest of the entities in HASS_PRIORITY_DOMAINS: those made only of words placed before them, as "Living Room
-       Lights" is after "Living Room" and "Kitchen Lights", then the machine-looking ones
+    2. One entity of each of HASS_PRIORITY_DOMAINS, which spoken commands usually control: the first whose name does not
+       look like a machine's, or the first
+    3. Their other entities with a new word: one, in the name or an alias, that nothing placed before has
+    4. Entities of every other domain, such as vacuums, scripts and sensors, with a new word
+    5. The rest of the entities in HASS_PRIORITY_DOMAINS: those without a new word, as "Living Room Lights" is after
+       "Living Room" and "Kitchen Lights", then the machine-looking ones, whatever their words
     6. Areas and floors without an exposed entity
     7. The rest of the other entities, in the same way
     8. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
 
     A model is helped by words it does not know, not by another order of those the prompt already has, so 4 is before 5.
-    In 3, 4, 5 and 7 the domains take turns: an entity of each domain, then the next of each, and so on. The words of
-    STT_PROMPT and of the names a client sends are not considered, and those of a name that ends up not fitting the
+    Within each group of entities but the last, the domains take turns: an entity of each, then the next of each, and so
+    on. A number is not a new word, so numbered sensors do not each go before the lights (see _group_words). The words
+    of STT_PROMPT and of the names a client sends are not considered, and those of a name that ends up not fitting the
     budget count all the same.
 
     A reply that does not have this shape raises, and HomeAssistantNames reports it as a failure.
@@ -210,9 +214,9 @@ def parse_hass_names(
     ordered_by_domain = {domain: _machine_made_last(groups) for domain, groups in priority_entities.items()}
     first_of_each = [groups[0] for groups in ordered_by_domain.values()]
     seen_words.update(word for group in first_of_each for word in _group_words(group))
-    rest = _take_turns({domain: groups[1:] for domain, groups in ordered_by_domain.items()})
-    new_priority, rest_of_priority = _split_by_new_words(rest, seen_words)
-    new_others, rest_of_others = _split_by_new_words(_take_turns(other_entities), seen_words)
+    remaining = {domain: groups[1:] for domain, groups in ordered_by_domain.items()}
+    new_priority, rest_of_priority = _split_by_new_words(remaining, seen_words)
+    new_others, rest_of_others = _split_by_new_words(other_entities, seen_words)
     return (
         *used_areas,
         *first_of_each,
@@ -232,12 +236,20 @@ def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]
 
 
 def _group_words(group: NameGroup) -> set[str]:
-    """The words of a group's names: letters and digits, with the marks and joiners of scripts such as Hindi."""
+    """
+    The words of a group's names, with the marks and joiners of scripts such as Hindi, and without the numbers, which
+    every model knows: "Lamp 3" has only "lamp", "Room101" has "room", and a serial number such as "0x00158d01" has
+    none. A word with a number inside it counts when it has letters outside ASCII, since a name written without spaces,
+    as in Chinese, is one word.
+    """
     words: set[str] = set()
     for name in group:
         text = unicodedata.normalize("NFC", name).casefold()
-        parts = "".join(_word_character(character) for character in text).split()
-        words.update(part for part in parts if any(character.isalnum() for character in part))
+        for part in "".join(_word_character(character) for character in text).split():
+            word = _OUTER_DIGITS.sub("", part)
+            serial = word.isascii() and _DIGIT.search(word)
+            if not serial and any(character.isalnum() for character in word):
+                words.add(word)
     return words
 
 
@@ -250,26 +262,34 @@ def _word_character(character: str) -> str:
 
 
 def _split_by_new_words(
-    groups: Iterable[NameGroup], seen_words: set[str]
+    groups_by_domain: dict[str, list[NameGroup]], seen_words: set[str]
 ) -> tuple[list[NameGroup], list[NameGroup]]:
     """
-    The groups with a word that seen_words and the groups before them lack, and the rest: those without one, then the
-    machine-looking ones, whatever their words. Each part is in order. The words of the first part are added to
+    The groups with a word that seen_words and the groups placed before them lack, and the rest: those without one, then
+    the machine-looking ones, whatever their words. The domains take turns in each of the three, and a group without a
+    new word does not use up its domain's turn among those with one. The words of the first part are added to
     seen_words; those of a machine-looking name are not, as names that share them can be placed before it. A name
     written without spaces is a word of its own, so a language such as Chinese keeps its order.
     """
     new: list[NameGroup] = []
-    known: list[NameGroup] = []
-    machine: list[NameGroup] = []
-    for group in groups:
-        if _is_machine_made(group):
-            machine.append(group)
-        elif (words := _group_words(group)) <= seen_words:
-            known.append(group)
-        else:
-            new.append(group)
-            seen_words |= words
-    return new, [*known, *machine]
+    known: dict[str, list[NameGroup]] = {domain: [] for domain in groups_by_domain}
+    machine: dict[str, list[NameGroup]] = {}
+    waiting: dict[str, Iterator[NameGroup]] = {}
+    for domain, groups in groups_by_domain.items():
+        machine[domain] = [group for group in groups if _is_machine_made(group)]
+        waiting[domain] = iter([group for group in groups if not _is_machine_made(group)])
+    while waiting:
+        for domain, groups in list(waiting.items()):
+            for group in groups:
+                words = _group_words(group)
+                if not words <= seen_words:
+                    new.append(group)
+                    seen_words |= words
+                    break
+                known[domain].append(group)  # Words are only ever added to seen_words, so it stays without a new one
+            else:
+                del waiting[domain]
+    return new, [*_take_turns(known), *_take_turns(machine)]
 
 
 def _machine_made_last(groups: Iterable[NameGroup]) -> list[NameGroup]:

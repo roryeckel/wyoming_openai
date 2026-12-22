@@ -552,16 +552,16 @@ To use the Home Assistant names:
 Only entities exposed to Assist (**Settings** > **Voice assistants** > **Expose**) are used, with their aliases, plus the names and aliases of areas and floors, in this order:
 
 1. Areas and floors that hold an exposed entity
-2. Entities that spoken commands usually control (`light`, `switch`, `fan`, `media_player`, `climate`, `scene`, `todo`, `cover`, `lock`), first one of each domain, then the others whose name has a new word
-3. Entities of every other domain, such as vacuums, scripts and sensors, whose name has a new word
+2. Entities that spoken commands usually control (`light`, `switch`, `fan`, `media_player`, `climate`, `scene`, `todo`, `cover`, `lock`), first one of each domain, then the others with a new word
+3. Entities of every other domain, such as vacuums, scripts and sensors, with a new word
 4. The rest of the entities in the second group
 5. Areas and floors with no exposed entity
 6. The rest of the entities of other domains
 7. Entities that are unavailable, so they are the first left out
 
-A new word is one that none of the names before it has: "Living Room Lights" has none after "Living Room" and "Kitchen Lights". A model is helped by names it does not know, such as "Roborock", and little by common words it has already been given, so an entity without a new word waits even if commands usually control it. The domains take turns, the first light, the first lock, the first switch and so on, so a home with many lights still gets its locks, switches and scenes in, and one with many sensors its vacuum.
+A new word is one, in a name or an alias, that nothing before it has: "Living Room Lights" has none after "Living Room" and "Kitchen Lights". A model is helped by names it does not know, such as "Roborock", and little by common words it has already been given, so an entity without a new word waits even if commands usually control it. A number is not a new word, whether on its own ("Motion Sensor 2"), at either end of a word or in a serial number (`0x00158d01`). In each group of entities but the last, the domains take turns, the first light, the first lock, the first switch and so on, so a home with many lights still gets its locks, switches and scenes in, and one with many sensors its vacuum.
 
-A name that looks like a machine's comes last in the fourth and sixth groups unless it has an alias, or is the first of a domain in the second group that has only such names: one with an underscore or one of `{ } | < > \`, or with a model code in capitals with at least 2 letters and 3 digits (`XQ-ZB4500`). Names without spaces between words, as in Chinese, count as one word each.
+A name that looks like a machine's comes last in the fourth and sixth groups, whatever its words, unless it has an alias, or is the first of a domain in the second group that has only such names: one with an underscore or one of `{ } | < > \`, or with a model code in capitals with at least 2 letters and 3 digits (`XQ-ZB4500`). A name written without spaces, as in Chinese, counts as one word.
 
 Names are added in this order while they fit in the limit you set, keeping each entity, area or floor whole with its aliases, and skipping a name already added. One that does not fit is left out, and a shorter one after it can still take the room left. `STT_PROMPT` always comes first and is never shortened, giving a prompt like `Smart home commands. Living Room, Kitchen, Ecobee, Thermostat.`. Without any names, the prompt is `STT_PROMPT` as given. The prompt sent is logged at the `DEBUG` level, and a warning at startup says when `STT_PROMPT` alone leaves no room for names.
 
