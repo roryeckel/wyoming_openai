@@ -47,8 +47,8 @@ _VARIATION_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE10)))
 _MACHINE_SYMBOL = re.compile(r"[_{}|<>\\]")
 # A model code: a word of capitals, digits and hyphens with 2 capitals and 3 digits or more in it
 _MODEL_CODE = re.compile(r"(?=(?:[^A-Z]*[A-Z]){2})(?=(?:[^0-9]*[0-9]){3})[A-Z0-9-]+")
-_DIGIT = re.compile(r"\d")
-_OUTER_DIGITS = re.compile(r"^\d+|\d+$")
+# A serial number in hexadecimal, such as the end of a MAC address: 6 or more characters with a digit among them
+_SERIAL_NUMBER = re.compile(r"(?=.*[0-9])(?:0x)?[0-9a-f]{6,}")
 
 
 class HomeAssistantError(Exception):
@@ -237,18 +237,18 @@ def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]
 
 def _group_words(group: NameGroup) -> set[str]:
     """
-    The words of a group's names, with the marks and joiners of scripts such as Hindi, and without the numbers, which
-    every model knows: "Lamp 3" has only "lamp", "Room101" has "room", and a serial number such as "0x00158d01" has
-    none. A word with a number inside it counts when it has letters outside ASCII, since a name written without spaces,
-    as in Chinese, is one word.
+    The words of a group's names, with the marks and joiners of scripts such as Hindi, and without their digits, since
+    every model knows the numbers: "Lamp 3" has only "lamp", and "Shelly1PM" has "shellypm". A serial number such as
+    "0x00158d01" or "12ab34" is no word.
     """
     words: set[str] = set()
     for name in group:
         text = unicodedata.normalize("NFC", name).casefold()
         for part in "".join(_word_character(character) for character in text).split():
-            word = _OUTER_DIGITS.sub("", part)
-            serial = word.isascii() and _DIGIT.search(word)
-            if not serial and any(character.isalnum() for character in word):
+            if _SERIAL_NUMBER.fullmatch(part):
+                continue
+            word = "".join(character for character in part if not character.isdigit())
+            if any(character.isalnum() for character in word):
                 words.add(word)
     return words
 
@@ -269,15 +269,17 @@ def _split_by_new_words(
     the machine-looking ones, whatever their words. The domains take turns in each of the three, and a group without a
     new word does not use up its domain's turn among those with one. The words of the first part are added to
     seen_words; those of a machine-looking name are not, as names that share them can be placed before it. A name
-    written without spaces is a word of its own, so a language such as Chinese keeps its order.
+    written without spaces, as in Chinese, is a word of its own.
     """
     new: list[NameGroup] = []
     known: dict[str, list[NameGroup]] = {domain: [] for domain in groups_by_domain}
-    machine: dict[str, list[NameGroup]] = {}
+    machine: dict[str, list[NameGroup]] = {domain: [] for domain in groups_by_domain}
     waiting: dict[str, Iterator[NameGroup]] = {}
     for domain, groups in groups_by_domain.items():
-        machine[domain] = [group for group in groups if _is_machine_made(group)]
-        waiting[domain] = iter([group for group in groups if not _is_machine_made(group)])
+        others: list[NameGroup] = []
+        for group in groups:
+            (machine[domain] if _is_machine_made(group) else others).append(group)
+        waiting[domain] = iter(others)
     while waiting:
         for domain, groups in list(waiting.items()):
             for group in groups:

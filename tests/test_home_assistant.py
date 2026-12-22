@@ -414,38 +414,51 @@ def test_parse_hass_names_gives_no_turn_among_new_words_to_a_name_without_one():
     assert _parsed_names(names) == ["One", "Four", "Two", "Schlage", "Three", "One Four", "Four One"]
 
 
-def test_parse_hass_names_does_not_take_a_number_for_a_new_word():
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Motion 2", "Motion3", "4Motion", "Mo5tion", "٣ Motion", "Motion ②", "123",
+        # Serial numbers, on their own or after a symbol
+        "0x00158d01 Motion", "12ab34 Motion", "Motion-abc123", "ABCDE1 Motion", "0x00158d0001a2b101",
+    ],
+)
+def test_parse_hass_names_does_not_take_a_number_for_a_new_word(name):
     """Test numbered and serial-named sensors do not each go before the lights."""
     names = [("light.a", "Kitchen Lamp"), ("light.b", "Bedroom Lamp"), ("light.c", "Bedroom Kitchen Lamp")]
-    names += [("sensor.a", "Motion 1"), ("sensor.b", "Motion 2"), ("sensor.c", "Motion3")]
-    names += [("sensor.d", "0x00158d01 Motion"), ("sensor.e", "web-0c155c Motion"), ("sensor.f", "0c155c Motion")]
-    names += [("sensor.g", "2nd Motion"), ("sensor.h", "٣ Motion")]
-    assert _parsed_names(names) == [
-        "Kitchen Lamp",
-        "Bedroom Lamp",
-        "Motion 1",
-        # "web" and "nd" are new
-        "web-0c155c Motion",
-        "2nd Motion",
-        "Bedroom Kitchen Lamp",
-        "Motion 2",
-        "Motion3",
-        "0x00158d01 Motion",
-        "0c155c Motion",
-        "٣ Motion",
-    ]
+    names += [("sensor.a", "Motion 1"), ("sensor.b", name)]
+    assert _parsed_names(names) == ["Kitchen Lamp", "Bedroom Lamp", "Motion 1", "Bedroom Kitchen Lamp", name]
 
 
-def test_parse_hass_names_takes_a_name_without_spaces_for_a_word_despite_its_numbers():
-    names = [("light.a", "Lamp"), ("light.b", "客厅2号灯"), ("light.c", "客厅3号灯"), ("light.d", "Lamp 2")]
+@pytest.mark.parametrize(
+    "name", ["Shelly1PM", "R2D2", "M5Stack", "2nd Motion", "Facade", "Decade Motion", "a1b2c Motion"]
+)
+def test_parse_hass_names_takes_the_letters_of_a_word_with_a_number_for_a_word(name):
+    names = [("light.a", "Kitchen Lamp"), ("light.b", "Bedroom Lamp"), ("light.c", "Bedroom Kitchen Lamp")]
+    names += [("sensor.a", "Motion 1"), ("sensor.b", name)]
+    assert _parsed_names(names) == ["Kitchen Lamp", "Bedroom Lamp", "Motion 1", name, "Bedroom Kitchen Lamp"]
+
+
+def test_parse_hass_names_takes_a_name_without_spaces_for_a_word_without_its_numbers():
+    names = [("light.a", "Lamp"), ("light.b", "客厅2号灯"), ("light.c", "客厅3号灯"), ("light.d", "厨房灯")]
     names += [("sensor.a", "Ecobee")]
-    assert _parsed_names(names) == ["Lamp", "客厅2号灯", "客厅3号灯", "Ecobee", "Lamp 2"]
+    assert _parsed_names(names) == ["Lamp", "客厅2号灯", "厨房灯", "Ecobee", "客厅3号灯"]
+
+
+def test_parse_hass_names_does_not_count_the_words_of_unavailable_entities():
+    states = _entity_states([("light.a", "Lamp"), ("light.c", "Lamp Lamp"), ("sensor.a", "Aqara")])
+    states.append({"entity_id": "light.b", "state": "unavailable", "attributes": {"friendly_name": "Aqara Lamp"}})
+    names = parse_hass_names(["light.a", "light.b", "light.c", "sensor.a"], states, {}, [], [], [])
+    assert names == (("Lamp",), ("Aqara",), ("Lamp Lamp",), ("Aqara Lamp",))
 
 
 def test_parse_hass_names_puts_machine_looking_names_after_the_known_ones_of_other_domains():
     names = [("light.a", "Lamp"), ("sensor.a", "foo_bar"), ("sensor.b", "Lamp")]
     names += [("update.a", "a|b"), ("update.b", "Lamp")]
     assert _parsed_names(names) == ["Lamp", "Lamp", "Lamp", "foo_bar", "a|b"]
+    # Also when their domain has nothing else, and they take turns too
+    names = [("light.a", "Lamp A"), ("sensor.a", "foo_bar"), ("sensor.b", "foo_baz")]
+    names += [("update.a", "Lamp"), ("update.b", "A Lamp"), ("update.c", "a|b")]
+    assert _parsed_names(names) == ["Lamp A", "Lamp", "A Lamp", "foo_bar", "a|b", "foo_baz"]
 
 
 def test_parse_hass_names_counts_the_words_of_areas_and_aliases():
