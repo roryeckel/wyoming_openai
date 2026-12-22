@@ -10,6 +10,7 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       TTS_OPENAI_URL: http://chatterbox-tts:4123/v1
+      # TTS_OPENAI_KEY: ${TTS_OPENAI_KEY:-}  # Only for a server that checks one
       TTS_MODELS: "tts-1-hd"
       TTS_BACKEND: "OPENAI"
       TTS_VOICES: "default"

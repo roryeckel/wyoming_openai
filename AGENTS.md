@@ -164,6 +164,8 @@ creates the draft release. Publishing that draft fires PyPI and Docker
 - **`compatibility.py`**: Provides `CustomAsyncOpenAI` class with backend detection and OpenAI API compatibility layer
 - **`__main__.py`**: Entry point with argument parsing and server initialization
 - **`utilities.py`**: Helper functions for audio processing and data handling
+- **`whisper_tokens.py`**: Counts the tokens multilingual Whisper makes of a prompt, from the vocabulary in `assets/multilingual.tiktoken`, for a prompt budget in Whisper tokens
+- **`home_assistant.py`**: `HomeAssistantNames` keeps the names Home Assistant exposes to Assist current over one websocket connection, shared by every Wyoming connection, re-reading them when a registry changes; `utilities.build_prompt` turns names into the STT prompt
 - **`wav.py`**: WAV header parsing and `WavFramer`, which turns TTS response bytes into PCM
 - **`concurrency.py`**: `ConcurrencyLimit`, the server-wide STT and TTS request limits
 - **`const.py`**: Version constants and configuration
@@ -204,6 +206,7 @@ The server accepts both command-line arguments and environment variables. Key co
 - Voice configurations
 - Backend-specific settings (temperature, speed, etc.)
 - STT/TTS extra request body fields (`--stt-extra-body` / `--stt-realtime-extra-body` / `--tts-extra-body` / `--tts-realtime-extra-body`)
+- Names for the STT prompt: `transcript_names`/`transcript_terms` from `transcribe` (`--stt-client-names`), and Home Assistant names (`--stt-hass-*`), within `--stt-prompt-max-chars` or `--stt-prompt-max-whisper-tokens`, of which one may be set (0 for no limit) and without which no names are added
 - Realtime transports for OpenAI models (`--stt-realtime-models` / `--tts-realtime-models`)
 
 ## Testing Strategy
@@ -211,8 +214,10 @@ The server accepts both command-line arguments and environment variables. Key co
 Unit tests run in the default run, one module per area. The main ones:
 - `test_handler.py`: Event handler logic
 - `test_compatibility.py`: Backend compatibility
-- `test_utilities.py`: Helper functions
+- `test_utilities.py`: Helper functions, and building the STT prompt and keywords within a budget
 - `test_wav.py`: WAV header parsing and framing
+- `test_whisper_tokens.py`: Whisper token counts
+- `test_home_assistant.py`: Home Assistant name reading (against a fake websocket server) and ranking
 - `test_concurrency.py`: Request concurrency limits
 - `test_main.py`: CLI argument parsing and startup validation
 - `test_handler_workflows.py`: Whole STT and TTS workflows through the handler, with the backend mocked

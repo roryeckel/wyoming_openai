@@ -1,4 +1,5 @@
 import argparse
+import functools
 import html.entities
 import json
 import logging
@@ -6,6 +7,7 @@ import math
 import re
 import struct
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from enum import Enum
 from io import BytesIO
 from typing import TypeGuard
@@ -19,6 +21,7 @@ from .const import (
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MIN_SPEED,
 )
+from .whisper_tokens import count_whisper_tokens, max_token_bytes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -347,6 +350,200 @@ class SsmlTextTransformer:
         self._space_pending = True
 
 
+# A name followed by its aliases, kept together so a prompt that runs out of room drops whole entities or areas
+NameGroup = tuple[str, ...]
+
+# A prefix that already ends a sentence or a list, in ASCII or full-width punctuation, is not given another period
+_PROMPT_PREFIX_ENDINGS = (".", ":", ",", ";", "!", "?", "。", "．", "：", "，", "、", "；", "！", "？")
+_WHITESPACE = re.compile(r"\s+")
+# OpenAI rejects a whole transcription request, or session update, with a keyword that holds one of these
+_KEYWORD_REJECTED_CHARACTERS = re.compile(r"[<>\r\n]")
+
+
+class PromptUnit(Enum):
+    """What a prompt budget counts; the value is how a log names it."""
+
+    CHARS = "characters"
+    WHISPER_TOKENS = "Whisper tokens"
+
+
+@dataclass(frozen=True)
+class PromptBudget:
+    """
+    How much the names may bring the STT prompt to: a limit in characters, which mean the same for every model, or in
+    the tokens multilingual Whisper makes of the prompt (see whisper_tokens), for the model whose prompt is cut at 223
+    of them. A limit of 0 sets none. The proxy does not know a model's tokenizer, so it has no limit of its own:
+    without a budget, no names are added.
+    """
+
+    unit: PromptUnit
+    limit: int
+
+    def prompt_cost(self, prompt: str) -> int:
+        """What a whole prompt takes. Whisper puts a space before its prompt, which counts with the first word."""
+        return len(prompt) if self.unit is PromptUnit.CHARS else count_whisper_tokens(f" {prompt}")
+
+    def head_cost(self, head: str) -> int:
+        """What is taken before the first name, by a prefix as _prompt_head() returns it."""
+        if self.unit is PromptUnit.CHARS:
+            # Without a prefix, the first name has no space before it, which name_cost() counts for every name
+            return len(head) if head else -1
+        return count_whisper_tokens(f" {head}") if head else 0
+
+    def name_cost(self, name: str) -> int:
+        """What a name adds to the prompt, with the space before it and the "," or "." after it."""
+        return _part_cost(f" {name},", self.unit is PromptUnit.WHISPER_TOKENS)
+
+    @property
+    def min_name_cost(self) -> int:
+        """The least a name can take: a character with what goes around it, which Whisper can make one token of."""
+        return 3 if self.unit is PromptUnit.CHARS else 1
+
+    @property
+    def max_name_length(self) -> int | None:
+        """
+        The characters past which a name cannot fit a limit in Whisper tokens, whose longest token has so many bytes,
+        so it is left out without being counted: counting takes longer than a client's name should be able to make it.
+        None when any length can fit, or is counted at no cost.
+        """
+        if self.unit is PromptUnit.CHARS or not self.limit:
+            return None
+        return self.limit * max_token_bytes()
+
+
+def _part_cost(part: str, whisper_tokens: bool) -> int:
+    return count_whisper_tokens(part) if whisper_tokens else len(part)
+
+
+def clean_name(name: object) -> str | None:
+    """A name with its whitespace collapsed, or None when it is not a string or is blank."""
+    if not isinstance(name, str):
+        return None
+    return _WHITESPACE.sub(" ", name).strip() or None
+
+
+def _prompt_head(prefix: str | None) -> str:
+    """The prefix as it starts the prompt: stripped, and ended with a "." unless it already ends a sentence."""
+    head = (prefix or "").strip()
+    if head and not head.endswith(_PROMPT_PREFIX_ENDINGS):
+        head += "."
+    return head
+
+
+def prompt_has_room_for_names(prefix: str | None, budget: PromptBudget) -> bool:
+    """Whether the prefix leaves room in the budget for at least one name; always, when it has no limit."""
+    return not budget.limit or budget.head_cost(_prompt_head(prefix)) + budget.min_name_cost <= budget.limit
+
+
+# A longer name is counted each time: the cache would otherwise keep whatever a client sends
+_CACHED_NAME_CHARACTERS = 200
+
+
+def _name_cost(name: str, whisper_tokens: bool) -> tuple[str, int] | None:
+    """
+    A name cleaned for the prompt and what it takes of a budget in Whisper tokens, or in characters, as
+    PromptBudget.name_cost() counts it, or None when it is blank. The same names come with every transcription, so
+    each is cleaned and counted once, unless it is long.
+    """
+    if len(name) <= _CACHED_NAME_CHARACTERS:
+        return _cached_name_cost(name, whisper_tokens)
+    return _uncached_name_cost(name, whisper_tokens)
+
+
+def _uncached_name_cost(name: str, whisper_tokens: bool) -> tuple[str, int] | None:
+    cleaned = clean_name(name)
+    if cleaned is None:
+        return None
+    return cleaned, _part_cost(f" {cleaned},", whisper_tokens)
+
+
+_cached_name_cost = functools.lru_cache(maxsize=8192)(_uncached_name_cost)
+
+
+def build_prompt(prefix: str | None, groups: Iterable[NameGroup], budget: PromptBudget) -> str | None:
+    """
+    The STT prompt: the prefix (STT_PROMPT) first, then the name groups that fit in the budget, or every group when it
+    has no limit, in the form "<prefix>. Name1, Name2.". A group goes in whole or not at all; one that does not fit is
+    left out, and a later, shorter one can still take the room left. Names already added, compared case-insensitively,
+    are skipped. The prefix is never shortened, and when no names fit, or there are none, the prompt is the prefix
+    exactly as given.
+    """
+    head = _prompt_head(prefix)
+    # Nothing is counted without a limit
+    chosen = _select_groups(groups, budget, used=budget.head_cost(head) if budget.limit else 0)
+    while chosen:
+        prompt = _join_prompt(head, [name for group in chosen for name in group])
+        if not budget.limit or budget.prompt_cost(prompt) <= budget.limit:
+            return prompt
+        # Each name was counted with a "," after it. The "." that ends the list instead can make a token more of the
+        # last name's own punctuation, so the whole prompt has the last word
+        chosen.pop()
+    return prefix
+
+
+def build_keywords(groups: Iterable[NameGroup], budget: PromptBudget) -> list[str]:
+    """
+    The `keywords` of an OpenAI transcription: the names of the groups that fit in the budget, or of every group when
+    it has no limit, picked as build_prompt picks them and counted as in a prompt without a prefix, each with the ", "
+    that would follow it there, without the characters OpenAI rejects the whole request for: angle brackets and line
+    breaks.
+    """
+    safe_groups = (
+        tuple(_KEYWORD_REJECTED_CHARACTERS.sub(" ", name) for name in group if isinstance(name, str))
+        for group in groups
+    )
+    return [name for group in _select_groups(safe_groups, budget, used=budget.head_cost("")) for name in group]
+
+
+def _select_groups(groups: Iterable[NameGroup], budget: PromptBudget, used: int) -> list[list[str]]:
+    """
+    The names of the groups that fit in the budget, of which used is already taken, in order and by group. A group
+    goes in whole or not at all; one that does not fit is left out, and a later, shorter one can still take the room
+    left. Names already chosen, compared case-insensitively, are skipped.
+    """
+    limit = budget.limit
+    min_name_cost = budget.min_name_cost
+    max_name_length = budget.max_name_length
+    whisper_tokens = budget.unit is PromptUnit.WHISPER_TOKENS
+    seen: set[str] = set()
+    chosen: list[list[str]] = []
+    for group in groups:
+        if limit and limit - used < min_name_cost:
+            break  # No name fits in what is left
+        unique: dict[str, tuple[str, int]] = {}
+        fits = True
+        for name in group:
+            if not isinstance(name, str):
+                continue
+            if not limit:
+                # Nothing to count in Whisper tokens without a limit
+                named = _name_cost(name, False)
+            elif max_name_length is not None and len(name) > max_name_length:
+                if (cleaned := clean_name(name)) is not None and len(cleaned) > max_name_length:
+                    fits = False
+                    break
+                named = _name_cost(name, whisper_tokens)
+            else:
+                named = _name_cost(name, whisper_tokens)
+            if named is not None and (key := named[0].casefold()) not in seen:
+                unique.setdefault(key, named)
+        if not fits or not unique:
+            continue
+        cost = sum(name_cost for _, name_cost in unique.values())
+        if limit and used + cost > limit:
+            # In order, so the most useful names are kept and the names are the same for the same groups
+            continue
+        used += cost
+        seen.update(unique)
+        chosen.append([name for name, _ in unique.values()])
+    return chosen
+
+
+def _join_prompt(head: str, names: list[str]) -> str:
+    body = ", ".join(names) + "."
+    return f"{head} {body}" if head else body
+
+
 def strip_ssml(text: str) -> str:
     """Project SSML to backend-safe plain text with shared stream semantics."""
     transformer = SsmlTextTransformer()
@@ -599,6 +796,25 @@ def parse_finite_float(value: str) -> float:
         raise argparse.ArgumentTypeError(f"expected a finite number, got {number}")
 
     return number
+
+
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def parse_bool(value: str) -> bool:
+    """
+    Parse an argparse value that must be true or false: true, yes, on or 1, or false, no, off or 0, in any case.
+
+    Raises:
+        argparse.ArgumentTypeError: When the value is none of these.
+    """
+    normalized = value.strip().lower()
+    if normalized in _TRUE_VALUES:
+        return True
+    if normalized in _FALSE_VALUES:
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got '{value}'")
 
 
 def parse_positive_int(value: str) -> int:

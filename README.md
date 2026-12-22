@@ -21,6 +21,7 @@ This project features a variety of examples for using cutting-edge models in bot
 - **`gpt-4o-mini-tts`**: A compact and efficient text-to-speech model from OpenAI, perfect for responsive vocalization.
 - **`gpt-realtime-2.1-mini`**: OpenAI's stated replacement for its text-to-speech models, used here for [speech synthesis over the Realtime API](#openai-model-deprecations).
 - **`voxtral-mini-latest`**: Mistral AI's multilingual Voxtral ASR, built for long-form audio (32k token context) and tested on up to ~30 minutes per file, available via [Mistral AI](#5-deploying-with-mistral-ai-voxtral) or self-hosted open weights.
+- **`Qwen3-ASR`**: The Qwen team's open-weights speech recognition built on a Qwen3 language model, for 30 languages and 22 Chinese dialects, available for local deployment via [vLLM](#8-deploying-qwen3-asr-with-vllm).
 - **`kokoro`**: A high-quality, open-source text-to-speech model, available for local deployment via [Speaches](#2-deploying-with-speaches-local-service) and [Kokoro-FastAPI](#4-deploying-with-kokoro-fastapi-and-speaches-local-services).
 - **`piper`**: Fast, local neural text-to-speech system with multiple high-quality voices, available for local deployment via [LocalAI](#3-deploying-with-localai-local-service).
 - **`whisper`**: The original renowned open-source transcription model from OpenAI, widely used for its accuracy and versatility.
@@ -174,6 +175,11 @@ In addition to using command-line arguments, you can configure the Wyoming OpenA
 | `--stt-prompt`                          | `STT_PROMPT`                               | None                                          | Optional prompt for STT requests (Text to guide the model's style).   |
 | `--stt-extra-body`                      | `STT_EXTRA_BODY`                           | None                                          | JSON object merged into the `/v1/audio/transcriptions` request body via `extra_body` for backend-specific fields. `response_format` must remain `json`, and `stream` may override the model-derived default when set to `true` or `false`. Not applied to `STT_REALTIME_MODELS`. |
 | `--stt-realtime-extra-body`             | `STT_REALTIME_EXTRA_BODY`                  | None                                          | JSON object merged into the transcription settings (`session.audio.input.transcription`) of `STT_REALTIME_MODELS` sessions, for example `{"keywords": ["Wyoming"]}`. Unlike `TTS_REALTIME_EXTRA_BODY` it is not merged into the session itself, so session settings such as `noise_reduction` cannot be set. Sent for every Realtime model, so only set fields all of them accept. A `null` value drops a field the proxy would otherwise send, for example `{"prompt": null}`. `model` cannot be set; use `STT_REALTIME_MODELS`. |
+| `--stt-prompt-max-chars`                | `STT_PROMPT_MAX_CHARS`                     | None                                          | Characters that the names sent with `transcribe` and read from Home Assistant may bring the STT prompt to, for any model. Names that do not fit are left out; `STT_PROMPT` is always kept whole. `0` sends every name. Not with `STT_PROMPT_MAX_WHISPER_TOKENS`: setting both stops the proxy at startup. With neither, no names are added, and a warning says so when names are turned on (see [Biasing Speech Recognition toward Names](#biasing-speech-recognition-toward-names)). |
+| `--stt-prompt-max-whisper-tokens`       | `STT_PROMPT_MAX_WHISPER_TOKENS`            | None                                          | The same limit for a multilingual Whisper model, in the tokens it makes of the prompt, counted exactly with Whisper's own vocabulary. Whisper keeps at most 223 prompt tokens and drops the start of a longer prompt, so `200` leaves a margin; more than 223 logs a warning when names are on. `0` sends every name. Not with `STT_PROMPT_MAX_CHARS`. For any other model, the English-only Whisper ones (`.en`) included, the count is not that model's own. |
+| `--stt-client-names`                    | `STT_CLIENT_NAMES`                         | false                                         | Add the `transcript_names`, then `transcript_terms`, a Wyoming client sends with `transcribe` to the STT prompt (see [Biasing Speech Recognition toward Names](#biasing-speech-recognition-toward-names)). Only for names a client sends: Home Assistant names need no `STT_CLIENT_NAMES` setting, just `STT_HASS_TOKEN`, `STT_HASS_URL` and one of the prompt limits. Off by default, so a client cannot change the prompt sent to a backend that takes none. |
+| `--stt-hass-token`                      | `STT_HASS_TOKEN`                           | None                                          | Long-lived access token of a Home Assistant administrator. With `STT_HASS_URL`, the names Home Assistant exposes to Assist are added to the STT prompt (see [Biasing Speech Recognition toward Names](#biasing-speech-recognition-toward-names)). |
+| `--stt-hass-url`                        | `STT_HASS_URL`                             | None                                          | Home Assistant URL, such as `http://homeassistant.local:8123`. The names are read over its websocket API (`/api/websocket`). Needed with `STT_HASS_TOKEN`: with only one of the two, the proxy logs a warning and reads no names. Percent-encode special characters in a user name or password, and an `@` after the host. |
 | `--stt-concurrent-requests`             | `STT_CONCURRENT_REQUESTS`                  | 3                                             | Maximum number of STT requests in flight at once across all Wyoming connections, for a backend that can only transcribe so much in parallel (such as one GPU). Further requests wait for a free slot. Must be a whole number of at least 0; `0` means no limit. See [Concurrency Limits](#concurrency-limits). |
 | `--tts-openai-key`                      | `TTS_OPENAI_KEY`                           | None                                          | Optional API key for OpenAI-compatible text-to-speech services. Whitespace around it is ignored, and a line break in it is refused. |
 | `--tts-openai-url`                      | `TTS_OPENAI_URL`                           | https://api.openai.com/v1                     | The base URL for the OpenAI-compatible text-to-speech API. A user name, password, query or fragment in it is left out of the log and of what Wyoming clients are sent. Percent-encode special characters in a user name or password, and an `@` in the path. |
@@ -284,11 +290,15 @@ python -m wyoming_openai \
 
 You can deploy the Wyoming OpenAI proxy server in different environments depending on whether you are using official OpenAI services or a local alternative like Speaches. You can even run multiple wyoming_openai instances on different ports for different purposes. Below are example scenarios:
 
+Every example takes its secrets from a `.env` file next to its compose file: copy `.env.example` to `.env` and fill in the API keys, and `STT_HASS_TOKEN` for the [Home Assistant names](#biasing-speech-recognition-toward-names). Docker Compose, not the shell, puts each one where the compose file names it, as in `${STT_OPENAI_KEY}`, so it works the same on Linux, macOS and Windows. Nothing else in `.env` reaches the proxy: every other setting goes in the compose file's `environment`. The local examples name no API key until you uncomment its line, and need no `.env` unless you use a key or the token. An environment variable of the same name wins over `.env`. Put a value with a `$` in it in single quotes.
+
+> **Upgrading:** the examples used to pass everything in `.env` to the proxy. Move any setting you have there that is not one of these secrets to `environment`, or it no longer applies.
+
 #### 1. Deploying with Official OpenAI Services
 
 To set up the Wyoming OpenAI proxy to work with official OpenAI APIs, follow these steps:
 
-- **Environment Variables**: Create a `.env` file in your project directory that includes necessary environment variables such as `STT_OPENAI_KEY`, `TTS_OPENAI_KEY`.
+- **Environment Variables**: Create a `.env` file in your project directory with your API key as `STT_OPENAI_KEY` and `TTS_OPENAI_KEY`. Docker Compose reports a missing one.
 
 - **Docker Compose Configuration**: Use the provided `docker-compose.yml` template. This setup binds a Wyoming server to port 10300 and uses environment variables for OpenAI URLs, model configurations, and voices as specified in the compose file.
 
@@ -305,9 +315,10 @@ If you prefer using a local service like Speaches instead of official OpenAI ser
 - **Docker Compose Configuration**: Use the `docker-compose.speaches.yml` template which includes configuration for both the Wyoming OpenAI proxy and the Speaches service.
 
 - **Speaches Setup**:
-  - The Speaches container is configured with specific model settings (`Systran/faster-distil-whisper-large-v3` for STT and `speaches-ai/Kokoro-82M-v1.0-ONNX` for TTS).
+  - The Speaches container is configured with specific model settings (`deepdml/faster-whisper-large-v3-turbo-ct2`, a conversion of OpenAI's Whisper large-v3-turbo for faster-whisper, for STT and `speaches-ai/Kokoro-82M-v1.0-ONNX` for TTS).
   - It uses a local port (8000) to expose the Speaches service.
   - NVIDIA GPU support is enabled, so ensure your system has an appropriate setup if you plan to utilize GPU resources.
+  - Whisper large-v3-turbo takes a prompt of [Home Assistant names](#biasing-speech-recognition-toward-names). Distil-Whisper models, such as `Systran/faster-distil-whisper-large-v3`, are about as fast and are not helped by one
   - Note: wyoming_openai disables Speaches VAD (Voice Activity Detection) by default, as it is not yet compatible with the Wyoming protocol.
   - [Learn more about Speaches](https://speaches.ai/)
 
@@ -424,7 +435,29 @@ For users who want to use Groq's fast inference cloud API, this setup provides a
   docker compose -f docker-compose.groq.yml up -d
   ```
 
-#### 8. Development with Docker
+#### 8. Deploying Qwen3-ASR with vLLM
+
+For users who want local speech recognition from a model built on a language model, vLLM serves Qwen3-ASR with an OpenAI-compatible transcription endpoint.
+
+- **vLLM Setup**:
+  - Serves `Qwen/Qwen3-ASR-1.7B` as `qwen3-asr`, downloading its 4.7 GB on first start; the proxy waits up to 30 minutes for that
+  - Requires an NVIDIA GPU; vLLM reserves 85% of its memory (`--gpu-memory-utilization`), so lower that to share the GPU with other services
+  - Limits the context to 8,192 tokens (`--max-model-len`) to save memory, plenty for voice commands and the prompt of names
+  - STT-only service (no TTS capabilities - combine with other services for TTS)
+  - Sets `STT_PROMPT_MAX_CHARS` to 4,000 in the compose file, since Qwen3-ASR takes the prompt as context with far more room than Whisper; it matters once [names are turned on](#biasing-speech-recognition-toward-names). With `0`, every name must fit in `--max-model-len` along with the audio and the transcript, or vLLM rejects the request
+  - [Learn more about Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and [vLLM](https://docs.vllm.ai/)
+
+- **Docker Compose Configuration**: Use the `docker-compose.qwen3-asr.yml` template which includes configuration for both the Wyoming OpenAI proxy and the vLLM service.
+
+- **Environment Variables**: vLLM needs no API key, so `.env` is optional. To bias transcription toward your Home Assistant names, put `STT_HASS_TOKEN` in it and set `STT_HASS_URL` in the compose file.
+
+- **Command**:
+
+  ```bash
+  docker compose -f docker-compose.qwen3-asr.yml up -d
+  ```
+
+#### 9. Development with Docker
 
 If you are developing the Wyoming OpenAI proxy server and want to build it from source, use the `docker-compose.dev.yml` file along with the base configuration.
 
@@ -434,9 +467,9 @@ If you are developing the Wyoming OpenAI proxy server and want to build it from 
   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
   ```
 
-#### 9. Example: Development with Additional Local Service
+#### 10. Example: Development with Additional Local Service
 
-For a development setup using the Speaches local service, combine `docker-compose.speaches.yml` and `docker-compose.dev.yml`. This also works for `docker-compose.kokoro-fastapi.yml`, `docker-compose.localai.yml`, `docker-compose.voxtral.yml`, `docker-compose.groq.yml`, and `docker-compose.chatterbox.yml`.
+For a development setup using the Speaches local service, combine `docker-compose.speaches.yml` and `docker-compose.dev.yml`. This also works for `docker-compose.kokoro-fastapi.yml`, `docker-compose.localai.yml`, `docker-compose.voxtral.yml`, `docker-compose.groq.yml`, `docker-compose.chatterbox.yml`, and `docker-compose.qwen3-asr.yml`.
 
 - **Command**:
   
@@ -444,7 +477,7 @@ For a development setup using the Speaches local service, combine `docker-compos
   docker compose -f docker-compose.speaches.yml -f docker-compose.dev.yml up -d --build
   ```
 
-#### 10. Docker Tags
+#### 11. Docker Tags
 
 We follow specific tagging conventions for our Docker images. These tags help in identifying the version and branch of the code that a particular Docker image is based on.
 
@@ -458,7 +491,7 @@ We follow specific tagging conventions for our Docker images. These tags help in
 
 - **`pr-{number}`**: Pull request tags (e.g., `pr-123`) are automatically created for each pull request to allow testing of proposed changes before they are merged. These tags are automatically cleaned up when the pull request is closed or merged.
 
-#### 11. Pull Request Docker Images
+#### 12. Pull Request Docker Images
 
 For contributors and maintainers who want to test changes from pull requests before they are merged, we automatically build and push Docker images for each pull request.
 
@@ -486,7 +519,7 @@ docker run --rm -p 10300:10300 ghcr.io/roryeckel/wyoming_openai:pr-123
 
 1. **Start Services**: Run the appropriate Docker Compose command based on your deployment option.
 2. **Verify Deployment**: Ensure that all services are running by checking the logs with `docker compose logs -f` or accessing the Wyoming OpenAI proxy through its exposed port (e.g., 10300) to ensure it responds as expected.
-3. **Configuration Changes**: You can modify environment variables in the `.env` file or directly within your Docker Compose configuration files to adjust settings such as languages, models, and voices without rebuilding containers.
+3. **Configuration Changes**: Adjust settings such as languages, models, and voices in the `environment` of your Docker Compose file, and keep `.env` for the secrets the compose file names: anything else in it is ignored. Run the same `docker compose ... up -d` command again to apply the change; nothing needs rebuilding.
 
 ## Usage in Home Assistant
 
@@ -501,6 +534,49 @@ When you make changes to your configuration such as updating models, voices, or 
 1. Go to **Settings** > **Devices & Services**
 2. Find and select your **Wyoming OpenAI** integration
 3. Click on **Reload**
+
+#### Biasing Speech Recognition toward Names
+
+A speech model has never heard of your thermostat: "What's the temperature of the Ecobee?" can come back as "What's the temperature of the incubi?". The proxy can add names to the STT `prompt` of both `/v1/audio/transcriptions` and `/v1/realtime` sessions, so the model has a reason to write them. They come after `STT_PROMPT`, in this order:
+
+1. With `STT_CLIENT_NAMES` set, the `transcript_names` a Wyoming client sends with `transcribe`, then its `transcript_terms`, up to 1,000 names and 20,000 characters in all. Home Assistant does not send these; a proxy in front of this one can. This setting does not affect the next source: Home Assistant names need `STT_HASS_TOKEN` and `STT_HASS_URL`, with no `STT_CLIENT_NAMES` setting, and a prompt limit like any names.
+2. With `STT_HASS_TOKEN` and `STT_HASS_URL` set, the names Home Assistant exposes to Assist.
+
+The names are sent to your STT provider with every transcription, including any person's name in an entity's name.
+
+To use the Home Assistant names:
+
+1. In Home Assistant, open your user profile, go to **Security**, and create a **long-lived access token**. The user must be an administrator, since Home Assistant only lists the exposed entities to administrators.
+2. Set `STT_HASS_TOKEN` and `STT_HASS_URL`, the URL of your Home Assistant, such as `http://homeassistant.local:8123`. With the Docker Compose examples, the token goes in `.env` and the URL in the compose file, where it is commented out. An example whose URL is left commented out starts without the names and logs a warning. A URL ending in `/api`, as wyoming-faster-whisper's `--hass-api` takes, works too. The connection does not go through a proxy set in `HTTP_PROXY` or `HTTPS_PROXY`.
+
+Only entities exposed to Assist (**Settings** > **Voice assistants** > **Expose**) are used, with their aliases, plus the names and aliases of areas and floors, in this order:
+
+1. Areas and floors that hold an exposed entity
+2. Entities that spoken commands usually control (`light`, `switch`, `fan`, `media_player`, `climate`, `scene`, `todo`, `cover`, `lock`), first one of each domain, then the others with a new word
+3. Entities of every other domain, such as vacuums, scripts and sensors, with a new word
+4. The rest of the entities in the second group
+5. Areas and floors with no exposed entity
+6. The rest of the entities of other domains
+7. Entities that are unavailable, so they are the first left out
+
+A new word is one, in a name or an alias, that nothing before it has: "Living Room Lights" has none after "Living Room" and "Kitchen Lights". A model is helped by names it does not know, such as "Roborock", and little by common words it has already been given, so an entity without a new word waits even if commands usually control it. The digits in a name do not count, so "Motion Sensor 2" has no new word after "Motion Sensor 1", and neither does a serial number in hexadecimal of 6 characters or more (`0x00158d01`, `12ab34`). In each group of entities but the last, the domains take turns, the first light, the first lock, the first switch and so on, so a home with many lights still gets its locks, switches and scenes in, and one with many sensors its vacuum.
+
+A name that looks like a machine's comes last in the fourth and sixth groups, whatever its words, unless it has an alias, or is the first of a domain in the second group that has only such names: one with an underscore or one of `{ } | < > \`, or with a model code in capitals with at least 2 letters and 3 digits (`XQ-ZB4500`). A name written without spaces or symbols, as in Chinese, counts as one word.
+
+Names are added in this order while they fit in the limit you set, keeping each entity, area or floor whole with its aliases, and skipping a name already added. One that does not fit is left out, and a shorter one after it can still take the room left. `STT_PROMPT` always comes first and is never shortened, giving a prompt like `Smart home commands. Living Room, Kitchen, Ecobee, Thermostat.`. Without any names, the prompt is `STT_PROMPT` as given. The prompt sent is logged at the `DEBUG` level, and a warning at startup says when `STT_PROMPT` alone leaves no room for names.
+
+The proxy has no limit of its own, since the right one depends on a model it only knows by the name you gave it. Set one of two, or no names are added and a warning at startup says so:
+
+- `STT_PROMPT_MAX_WHISPER_TOKENS` for a multilingual Whisper model, such as `200`. Whisper has room for 223 prompt tokens: faster-whisper (Speaches) and whisper.cpp drop the start of a longer prompt, which holds `STT_PROMPT` and the most useful names, and vLLM rejects a Whisper request whose prompt does not leave room for the transcript in 448 tokens. The proxy counts the prompt, with the space Whisper puts before it, as OpenAI's reference tokenizer does, from the vocabulary that every multilingual Whisper model shares, so the limit is filled and not passed. A server with a tokenizer of its own, such as whisper.cpp, can count a few tokens more or fewer, which the margin under 223 is for.
+- `STT_PROMPT_MAX_CHARS` for any other model, such as `4000` for Qwen3-ASR served by vLLM. Models built on a language model take the prompt as context with room for many thousands of tokens, and each has its own tokenizer, which the proxy does not have; characters mean the same for all of them. How many tokens a character makes depends on the model and the language: for Whisper, about 3.6 characters make a token in English names, 2.2 in Russian and 0.7 in Chinese, which is why a limit in characters does not suit it.
+
+With either set to `0`, every name is sent, and the server's context must hold them all along with the audio and the transcript, such as vLLM's `--max-model-len`, or each request fails. Each name is still one more the model can write without hearing it.
+
+On the `OPENAI` backend, `gpt-transcribe` and `gpt-live-transcribe` get the names in `keywords` instead, the field OpenAI provides for terms to expect, and `STT_PROMPT` alone as the prompt, which OpenAI keeps for context about the recording. The names are picked in the same order, within the same limit for the names alone, each counted with the `, ` that would follow it in a prompt, and characters OpenAI rejects in a keyword (`<`, `>` and line breaks) are left out. `keywords` set in `STT_EXTRA_BODY` or `STT_REALTIME_EXTRA_BODY` replaces them. Other backends, and other OpenAI models, get the names in the prompt. The keywords sent are logged at the `DEBUG` level.
+
+The proxy keeps one websocket connection open to Home Assistant, opened in the background at startup. It reads the names when it connects, logging how many it read, again once Home Assistant finishes starting, for a connection made while it started, and again a second after a registry change that can affect them: an entity, device, area or floor that is added, removed or renamed, an entity or device moved to another area, or an entity exposed to Assist or hidden from it. A steady stream of changes delays the read by 10 seconds at most. Other changes, such as a device's firmware version, do not cause a read. What no registry event reports, such as an entity becoming unavailable, a name set in `customize`, or a change to an entity that is not in the entity registry, such as one set up in YAML without a unique id, is picked up within 5 minutes, when the names are read again anyway. When the connection fails or closes, as when Home Assistant restarts, the names read before are used, or none if none were ever read, and transcription goes on; a warning is logged once per outage, and the proxy connects again every 30 seconds. A token that Home Assistant rejects is not tried again, since Home Assistant counts each attempt as a failed login and can ban the address after a few, and neither is the token of a user who is not an administrator, since Home Assistant logs an error for each attempt; fix it and restart the proxy. Home Assistant before 2024.4 has no floors, so its names come without them.
+
+How much a prompt helps depends on the model; a model that ignores the prompt is not affected. A model that does take it can also write a name it did not hear, most often for silence or noise, so check the transcripts after turning names on. Distil-Whisper models, such as `Systran/faster-distil-whisper-large-v3`, are not helped by a prompt: wyoming-faster-whisper measured `distil-large-v3` ignoring the names and `distil-small.en` truncating or repeating the transcript, and on 240 recordings of short commands here, `distil-large-v3` wrote exactly what it writes without a prompt up to 171 Whisper tokens of names, wrote a command twice from about 185, and got 21 wrong at 198, while Whisper large-v3, large-v3-turbo and small did not get worse up to 221 and the names corrected 5 to 7 of the smallest model's mistakes, so a warning at startup suggests a standard Whisper model. Names are not added when the prompt would not reach the model: `gpt-realtime-whisper` Realtime sessions on the `OPENAI` backend take no prompt, so prefer `gpt-live-transcribe` or a `/v1/audio/transcriptions` model; Voxtral takes none, as Mistral's API biases with its own `context_bias` field, which the proxy does not send, and vLLM's Voxtral ignores the prompt; `gpt-4o-transcribe-diarize` on the `OPENAI` backend takes none; and a `prompt` set in `STT_EXTRA_BODY` or `STT_REALTIME_EXTRA_BODY` replaces the proxy's prompt for the models on that transport (`{"prompt": null}` in `STT_REALTIME_EXTRA_BODY` drops it).
 
 #### Failed Speech Synthesis in Home Assistant
 

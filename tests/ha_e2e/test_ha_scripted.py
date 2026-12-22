@@ -15,6 +15,7 @@ instance and stored under tests/ha_e2e/.state (gitignored).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -34,9 +35,11 @@ from ha_e2e.docker_control import (
     wait_for_tcp,
 )
 from ha_e2e.ha_api import (
+    HaApiError,
     HaSession,
     HaStack,
     HaUnavailableError,
+    HaWsClient,
     configure_ha,
     ensure_session,
 )
@@ -496,3 +499,74 @@ async def test_proxy_stop_during_streaming_reply(
         )
         if restart_error is not None and error is restart_error:
             raise restart_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
+async def test_reads_exposed_names_from_home_assistant(settings: HaE2ESettings, ha_session: HaSession):
+    """
+    The proxy keeps the names of a real instance current: an entity exposed to Assist after the first read, with its
+    alias, area and floor, is picked up from the registry change events.
+    """
+    from wyoming_openai.home_assistant import HomeAssistantNames
+
+    loop = asyncio.get_running_loop()
+
+    async def until(condition, timeout: float = 30.0) -> None:
+        deadline = loop.time() + timeout
+        while not condition():
+            assert loop.time() < deadline, "timed out waiting for Home Assistant"
+            await asyncio.sleep(0.2)
+
+    names = HomeAssistantNames(ha_session.access_token, settings.base_url)
+    ws = HaWsClient(settings, ha_session.access_token)
+
+    async def command(command_type: str, **kwargs):
+        # The client is synchronous: in a thread, so the names connection on this loop keeps reading meanwhile
+        return await asyncio.to_thread(ws.command, command_type, **kwargs)
+
+    floor_id = area_id = helper_id = None
+    entity = ("Wyoming Ecobee", "Thermostat")
+    try:
+        # The floor is there before the first read, so seeing it means the connection is open and has read once;
+        # what follows can only reach the names through registry change events
+        floor_id = (await command("config/floor_registry/create", name="Wyoming Test Floor"))["floor_id"]
+        names.start()
+        await until(lambda: ("Wyoming Test Floor",) in names.names)
+
+        area_id = (await command("config/area_registry/create", name="Wyoming Test Room", floor_id=floor_id))[
+            "area_id"
+        ]
+        helper_id = (await command("input_boolean/create", name="Wyoming Ecobee"))["id"]
+        entity_id = f"input_boolean.{helper_id}"
+        for _ in range(60):
+            try:
+                await command("config/entity_registry/get", entity_id=entity_id)
+                break
+            except HaApiError:
+                await asyncio.sleep(0.5)
+        await command("config/entity_registry/update", entity_id=entity_id, area_id=area_id, aliases=["Thermostat"])
+        await command(
+            "homeassistant/expose_entity", assistants=["conversation"], entity_ids=[entity_id], should_expose=True
+        )
+
+        await until(lambda: entity in names.names)
+        # The area and floor hold an exposed entity, so they come before it
+        assert names.names.index(("Wyoming Test Room",)) < names.names.index(entity)
+        assert names.names.index(("Wyoming Test Floor",)) < names.names.index(entity)
+
+        await command(
+            "homeassistant/expose_entity", assistants=["conversation"], entity_ids=[entity_id], should_expose=False
+        )
+        await until(lambda: entity not in names.names)
+    finally:
+        # Each step runs even when one before it fails, so the shared instance keeps nothing of this test
+        with contextlib.ExitStack() as cleanup:
+            cleanup.callback(ws.close)
+            if floor_id is not None:
+                cleanup.callback(ws.command, "config/floor_registry/delete", floor_id=floor_id)
+            if area_id is not None:
+                cleanup.callback(ws.command, "config/area_registry/delete", area_id=area_id)
+            if helper_id is not None:
+                cleanup.callback(ws.command, "input_boolean/delete", input_boolean_id=helper_id)
+            await names.aclose()

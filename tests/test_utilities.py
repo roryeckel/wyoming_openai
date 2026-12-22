@@ -8,10 +8,14 @@ from pcm_reference import assert_samples_close, reference_resample, sine_samples
 
 from wyoming_openai.utilities import (
     NamedBytesIO,
+    PromptBudget,
+    PromptUnit,
     RealtimeAudioConverter,
     RealtimePcmResampler,
     SsmlTextTransformer,
     advertised_language,
+    build_keywords,
+    build_prompt,
     clamp_realtime_tts_speed,
     create_enum_parser,
     create_json_object_parser,
@@ -21,9 +25,11 @@ from wyoming_openai.utilities import (
     get_realtime_tts_audio_output,
     get_realtime_tts_speed,
     language_tags_match,
+    parse_bool,
     parse_finite_float,
     parse_non_negative_int,
     parse_voice_labels,
+    prompt_has_room_for_names,
     strip_ssml,
     validate_audio_format,
     validate_realtime_stt_extra_body,
@@ -31,6 +37,10 @@ from wyoming_openai.utilities import (
     validate_stt_extra_body,
     validate_tts_extra_body,
 )
+from wyoming_openai.whisper_tokens import count_whisper_tokens
+
+import wyoming_openai.utilities as utilities_module  # isort: skip
+import wyoming_openai.whisper_tokens as whisper_tokens_module  # isort: skip
 
 
 @pytest.mark.parametrize(
@@ -634,3 +644,244 @@ def test_realtime_converter_rejects_a_rate_below_the_minimum():
 def test_realtime_converter_rejects_an_unsupported_pcm_format(width, channels):
     with pytest.raises(ValueError):
         RealtimeAudioConverter(24000, width, channels)
+
+
+def chars(limit):
+    return PromptBudget(PromptUnit.CHARS, limit)
+
+
+def whisper_tokens(limit):
+    return PromptBudget(PromptUnit.WHISPER_TOKENS, limit)
+
+
+BUDGETS = pytest.mark.parametrize("budget", [chars(200), whisper_tokens(200), chars(0), whisper_tokens(0)])
+
+
+@BUDGETS
+def test_build_prompt_puts_stt_prompt_first(budget):
+    groups = [("Kitchen",), ("Ecobee", "Thermostat")]
+    assert build_prompt("Smart home commands", groups, budget) == "Smart home commands. Kitchen, Ecobee, Thermostat."
+    assert build_prompt("Commands:", groups, budget) == "Commands: Kitchen, Ecobee, Thermostat."
+    assert build_prompt(None, groups, budget) == "Kitchen, Ecobee, Thermostat."
+
+
+@BUDGETS
+@pytest.mark.parametrize("prefix", ["家庭命令。", "家庭命令！", "Befehle;"])
+def test_build_prompt_keeps_a_prefix_that_already_ends_a_sentence(prefix, budget):
+    assert build_prompt(prefix, [("厨房",)], budget) == f"{prefix} 厨房."
+
+
+@BUDGETS
+def test_build_prompt_skips_names_added_before(budget):
+    groups = [("Kitchen",), ("kitchen", "Kitchen  Light"), ("KITCHEN",), (" ",), ("Lamp", "lamp")]
+    assert build_prompt(None, groups, budget) == "Kitchen, Kitchen Light, Lamp."
+
+
+@pytest.mark.parametrize(
+    ("budget", "without_the_group", "with_the_group"),
+    [
+        # A name takes its characters and 2 more, less 1 for the list: Kitchen 8, the group of three 34, Lamp 6
+        (chars, 22, 42),
+        # In Whisper tokens, with the "," after each: Kitchen 2, the group of three 11, Lamp and Ecobee 3 each
+        (whisper_tokens, 8, 13),
+    ],
+)
+def test_build_prompt_leaves_out_a_group_that_does_not_fit_and_goes_on(budget, without_the_group, with_the_group):
+    groups = [("Kitchen",), ("Ecobee", "Thermostat", "Dehumidifier"), ("Lamp",), ("Ecobee",)]
+    # The group after Kitchen does not fit whole, but the shorter ones after it do, even a name of the group left out
+    assert build_prompt(None, groups, budget(without_the_group - 1)) == "Kitchen, Lamp."
+    assert build_prompt(None, groups, budget(without_the_group)) == "Kitchen, Lamp, Ecobee."
+    assert build_prompt(None, groups, budget(with_the_group - 1)) == "Kitchen, Lamp, Ecobee."
+    assert build_prompt(None, groups, budget(with_the_group)) == "Kitchen, Ecobee, Thermostat, Dehumidifier."
+
+
+@pytest.mark.parametrize("budget", [chars(0), whisper_tokens(0)])
+def test_build_prompt_and_keywords_take_every_name_with_no_limit(budget):
+    """Test a limit of 0, for models with a longer context than Whisper's, sets none."""
+    groups = [(f"Light {number}",) for number in range(1000)] + [("Light 1",)]
+    names = [f"Light {number}" for number in range(1000)]
+    assert build_prompt("Commands.", groups, budget) == f"Commands. {', '.join(names)}."
+    assert build_keywords(groups, budget) == names
+
+
+@pytest.mark.parametrize(
+    ("prefix", "budget", "has_room"),
+    [
+        # The smallest prompt of names is "a.", and after a prefix a name adds 3 characters: " a."
+        (None, chars(2), True),
+        (None, chars(1), False),
+        ("Smart home commands.", chars(23), True),
+        ("Smart home commands.", chars(22), False),
+        # The "." a prefix is ended with counts too
+        ("Smart home commands", chars(23), True),
+        ("Smart home commands", chars(22), False),
+        # In Whisper tokens, a name adds 1 at least, as " »." is one, and "Smart home commands." takes 4
+        (None, whisper_tokens(1), True),
+        ("Smart home commands.", whisper_tokens(5), True),
+        ("Smart home commands.", whisper_tokens(4), False),
+        ("Smart home commands", whisper_tokens(4), False),
+        ("A long prompt", chars(0), True),
+        ("A long prompt", whisper_tokens(0), True),
+    ],
+)
+def test_prompt_has_room_for_names(prefix, budget, has_room):
+    assert prompt_has_room_for_names(prefix, budget) is has_room
+    # It agrees with the prompt that is built from the smallest name: a letter, or for Whisper a mark
+    smallest = "a" if budget.unit is PromptUnit.CHARS else "»"
+    assert (build_prompt(prefix, [(smallest,)], budget) != prefix) is has_room
+
+
+@pytest.mark.parametrize("budget", [chars, whisper_tokens])
+@pytest.mark.parametrize("prefix", ["A long prompt that does not leave room for any name ", None])
+def test_build_prompt_keeps_stt_prompt_as_given_when_no_names_fit(prefix, budget):
+    assert build_prompt(prefix, [("Kitchen",)], budget(1)) == prefix
+    assert build_prompt(prefix, [], budget(200)) == prefix
+
+
+NAME_LISTS = {
+    "English": ["Living Room", "Kitchen Ceiling Light", "Garage Door", "Ecobee", "Hallway Thermostat", "Bob's Lamp"],
+    "German": ["Wohnzimmerlampe", "Küchenlicht", "Schlafzimmerrollladen", "Garagentor", "Gästebadheizung"],
+    "Russian": ["Свет в гостиной", "Лампа на кухне", "Шторы в спальне", "Гаражные ворота", "КУХНЯ"],
+    "Chinese": ["客厅灯", "厨房吊灯", "主卧窗帘", "车库门", "浴室暖气"],
+    "Model codes": ["QW-ZK47M", "XQ-ZB4500", "Zigbee2MQTT", "Aqara FP2", "Lamp (left)", "Fan #2", "50% Dimmer-"],
+    "Rare first names": ["Siobhan", "Aoife", "Niamh", "Caoimhe", "Saoirse", "Tadhg"],
+}
+
+
+def _numbered_groups(names):
+    return [(f"{name} {number}", f"{name}-{number}") for number in range(60) for name in names]
+
+
+@pytest.mark.parametrize("prefix", [None, "Smart home commands"])
+@pytest.mark.parametrize("language", NAME_LISTS)
+@pytest.mark.parametrize("limit", [80, 200])
+def test_a_character_budget_is_counted_exactly(language, limit, prefix):
+    prompt = build_prompt(prefix, _numbered_groups(NAME_LISTS[language]), chars(limit))
+    assert prompt is not None and prompt != prefix
+    # Filled to within a group of names, and never over
+    assert limit - 60 <= len(prompt) <= limit
+
+
+@pytest.mark.parametrize("prefix", [None, "Smart home commands"])
+@pytest.mark.parametrize("language", NAME_LISTS)
+@pytest.mark.parametrize("limit", [30, 200])
+def test_a_whisper_token_budget_is_counted_as_whisper_counts_the_prompt(language, limit, prefix):
+    """Test no room is lost to an estimate, and the prompt, with the space Whisper puts before it, is never over."""
+    prompt = build_prompt(prefix, _numbered_groups(NAME_LISTS[language]), whisper_tokens(limit))
+    assert prompt is not None and prompt != prefix
+    assert limit - 25 <= count_whisper_tokens(f" {prompt}") <= limit
+
+
+def test_a_name_too_long_to_fit_a_whisper_token_budget_is_left_out_without_being_counted(monkeypatch):
+    """Test a name of more bytes than the limit's tokens can hold, as a client can send, costs no counting."""
+    counted = []
+    real_count = utilities_module.count_whisper_tokens
+
+    def counting(text):
+        counted.append(len(text))
+        return real_count(text)
+
+    monkeypatch.setattr(utilities_module, "count_whisper_tokens", counting)
+    # 10 tokens hold 330 bytes at most. The first name is too long even with its whitespace collapsed, and the
+    # second, not seen before either, is short once it is
+    long_name, padded_name = "x" * 331, f"Lamp{' ' * 400}7"
+    groups = [("Kitchen", long_name), (padded_name,), ("Fan",)]
+
+    assert build_prompt(None, groups, whisper_tokens(10)) == "Lamp 7, Fan."
+    assert max(counted) < 331
+    # Without a limit every name is taken, and nothing is counted, the prefix neither
+    counted.clear()
+    assert build_prompt(None, groups, whisper_tokens(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
+    assert build_prompt("Commands", [("Fan",)], whisper_tokens(0)) == "Commands. Fan."
+    assert counted == []
+    # A limit in characters has no such length: it only measures
+    assert build_prompt(None, groups, chars(0)) == f"Kitchen, {long_name}, Lamp 7, Fan."
+
+
+def test_a_long_name_that_fits_a_whisper_token_budget_is_kept():
+    """Test the length past which a name is not counted leaves in the longest name that fits."""
+    # " disproportionately" is the vocabulary's longest token in characters: 199 of them, and the "." after
+    name = " ".join(["disproportionately"] * 199)
+    assert len(name) == 3780
+    assert count_whisper_tokens(f" {name}.") == 200
+    assert build_prompt(None, [(name,)], whisper_tokens(200)) == f"{name}."
+    assert build_prompt(None, [(name,)], whisper_tokens(199)) is None
+
+
+def test_long_names_and_pieces_are_not_kept_in_the_caches():
+    """Test a client's long names, each different, do not stay in memory."""
+    names, pieces = utilities_module._cached_name_cost, whisper_tokens_module._cached_piece_tokens
+    names.cache_clear()
+    pieces.cache_clear()
+    # Each name is one run of 250 letters: a name over 200 characters, made of a piece over 64
+    groups = [(chr(ord("a") + number) * 250,) for number in range(20)]
+
+    for budget in (whisper_tokens(0), whisper_tokens(5000), chars(0), chars(6000)):
+        prompt = build_prompt(None, groups, budget)
+        assert prompt is not None and prompt.count(", ") == 19
+
+    assert names.cache_info().currsize == 0
+    # Only the "," counted after each name and the "." that ends the prompt
+    assert pieces.cache_info().currsize == 2
+
+
+def test_names_and_pieces_are_cached_up_to_a_length_and_counted_the_same_past_it():
+    names, pieces = utilities_module._cached_name_cost, whisper_tokens_module._cached_piece_tokens
+    names.cache_clear()
+    pieces.cache_clear()
+
+    # A piece of 64 characters is kept, and one of 65 is not
+    assert count_whisper_tokens("z" * 64) == whisper_tokens_module._piece_tokens("z" * 64)
+    assert pieces.cache_info().currsize == 1
+    assert count_whisper_tokens("z" * 65) == whisper_tokens_module._piece_tokens("z" * 65)
+    assert pieces.cache_info().currsize == 1
+
+    # A name of 200 characters is kept, and one of 201 is not, by its length before it is cleaned
+    for whisper in (False, True):
+        names.cache_clear()
+        for name, kept in (("q" * 200, 1), ("r" * 201, 1), (f"s{' ' * 199}s", 1), (f"t{' ' * 198}t", 2)):
+            assert utilities_module._name_cost(name, whisper) == utilities_module._uncached_name_cost(name, whisper)
+            assert names.cache_info().currsize == kept, name[:3]
+    assert utilities_module._name_cost(f"s{' ' * 199}s", False) == ("s s", 5)
+
+
+def test_a_whisper_token_budget_counts_the_period_that_ends_the_list():
+    """Test a name whose last character makes a token more with the "." after it than with a "," is left out."""
+    # "Lamp-" and the "," after it are 3 tokens, and with the "." that ends the list 4
+    assert count_whisper_tokens(" Lamp-,") == 3
+    assert count_whisper_tokens(" Lamp-.") == 4
+    assert build_prompt(None, [("Kitchen",), ("Lamp-",)], whisper_tokens(5)) == "Kitchen."
+    assert build_prompt(None, [("Kitchen",), ("Lamp-",)], whisper_tokens(6)) == "Kitchen, Lamp-."
+    # In the middle of the list it has its ","
+    assert build_prompt(None, [("Lamp-",), ("Kitchen",)], whisper_tokens(5)) == "Lamp-, Kitchen."
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        *[(value, True) for value in ("true", "Yes", " on ", "1")],
+        *[(value, False) for value in ("false", "NO", "off", "0")],
+    ],
+)
+def test_parse_bool(value, expected):
+    assert parse_bool(value) is expected
+
+
+@pytest.mark.parametrize("value", ["", "maybe", "2"])
+def test_parse_bool_rejects_other_values(value):
+    with pytest.raises(argparse.ArgumentTypeError, match="expected true or false"):
+        parse_bool(value)
+
+
+def test_build_keywords_picks_names_as_the_prompt_does():
+    groups = [("Kitchen",), ("Ecobee", "Thermostat"), ("kitchen",), ("Lamp",)]
+    assert build_keywords(groups, chars(200)) == ["Kitchen", "Ecobee", "Thermostat", "Lamp"]
+    assert build_keywords(groups, whisper_tokens(200)) == ["Kitchen", "Ecobee", "Thermostat", "Lamp"]
+    # Without STT_PROMPT, which keywords leave in the prompt, the whole budget is the names'
+    assert build_keywords(groups, chars(14)) == ["Kitchen", "Lamp"]
+    assert build_keywords(groups, whisper_tokens(5)) == ["Kitchen", "Lamp"]
+
+
+def test_build_keywords_leaves_out_the_characters_openai_rejects():
+    groups = [("<Kitchen>",), ("Line\nBreak", "A<B"), ("<>",), ("Ok\r\n",)]
+    assert build_keywords(groups, chars(200)) == ["Kitchen", "Line Break", "A B", "Ok"]

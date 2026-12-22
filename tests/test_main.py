@@ -12,6 +12,7 @@ from wyoming_openai.__main__ import main
 from wyoming_openai.compatibility import create_tts_voices
 from wyoming_openai.concurrency import ConcurrencyLimit
 from wyoming_openai.const import DEFAULT_LOG_BACKUP_COUNT, DEFAULT_LOG_MAX_BYTES
+from wyoming_openai.utilities import PromptBudget, PromptUnit
 
 
 @pytest.mark.asyncio
@@ -1016,12 +1017,17 @@ async def test_main_passes_stt_realtime_extra_body(monkeypatch, caplog):
     assert "STT extra body is set but unused" in caplog.text
 
 
-async def _run_main_and_capture_handler_kwargs(monkeypatch, *cli_args):
-    """Run main() against fake backends and return the keyword arguments the handler factory was configured with."""
+async def _run_main_and_capture_handler_kwargs(monkeypatch, *cli_args, backend=None):
+    """
+    Run main() against fake backends, detected as backend, and return the keyword arguments the handler factory was
+    configured with.
+    """
     created = []
 
     async def fake_factory(*args, **kwargs):
-        return _FakeClient()
+        client = _FakeClient()
+        client.backend = backend
+        return client
 
     monkeypatch.setattr(
         main_module.CustomAsyncOpenAI,
@@ -1519,3 +1525,380 @@ def test_configure_logging_keeps_numeric_archives_after_a_gap(tmp_path, monkeypa
         "wyoming_openai.log.1",
         "wyoming_openai.log.20261018",
     ]
+
+
+async def _capture_hass_settings(monkeypatch, *cli_args):
+    """Run main() and return the handler's Home Assistant names and prompt budget, and the names started."""
+    started = []
+    monkeypatch.setattr(main_module.HomeAssistantNames, "start", lambda self: started.append(self))
+    kwargs = await _run_main_and_capture_handler_kwargs(monkeypatch, *cli_args)
+    return kwargs["stt_hass_names"], kwargs["stt_prompt_budget"], started
+
+
+@pytest.mark.asyncio
+async def test_main_leaves_home_assistant_names_off_without_a_token(monkeypatch):
+    names, budget, started = await _capture_hass_settings(monkeypatch)
+
+    assert names is None
+    # No limit is assumed: the right one depends on the model
+    assert budget is None
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_main_connects_to_home_assistant_in_the_background_and_closes_the_connection(monkeypatch):
+    closed = []
+
+    async def aclose(names):
+        closed.append(names)
+
+    monkeypatch.setattr(main_module.HomeAssistantNames, "aclose", aclose)
+
+    names, _, started = await _capture_hass_settings(
+        monkeypatch, "--stt-hass-token", "token", "--stt-hass-url", "http://ha:8123", "--stt-prompt-max-chars", "500"
+    )
+
+    # Started, not awaited, so the server does not wait for Home Assistant
+    assert started == [names]
+    assert closed == [names]
+    assert names.websocket_url == "ws://ha:8123/api/websocket"
+
+
+@pytest.mark.asyncio
+async def test_main_reads_home_assistant_settings_from_env(monkeypatch):
+    monkeypatch.setenv("STT_HASS_TOKEN", "env-token")
+    monkeypatch.setenv("STT_HASS_URL", "https://ha.example.com")
+    monkeypatch.setenv("STT_PROMPT_MAX_WHISPER_TOKENS", "150")
+
+    names, budget, _ = await _capture_hass_settings(monkeypatch)
+
+    assert names._token == "env-token"
+    assert names.websocket_url == "wss://ha.example.com/api/websocket"
+    assert budget == PromptBudget(PromptUnit.WHISPER_TOKENS, 150)
+
+
+@pytest.mark.asyncio
+async def test_main_warns_of_a_home_assistant_url_without_a_token(monkeypatch, caplog):
+    monkeypatch.delenv("STT_HASS_TOKEN", raising=False)
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        names, _, started = await _capture_hass_settings(monkeypatch, "--stt-hass-url", "http://ha:8123")
+
+    assert names is None
+    assert started == []
+    assert "is set without --stt-hass-token (STT_HASS_TOKEN)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_main_warns_of_a_home_assistant_token_without_a_url(monkeypatch, caplog):
+    """Test the proxy starts without names, as the compose examples share a token but not the URL."""
+    monkeypatch.setenv("STT_HASS_TOKEN", "secret-token")
+    monkeypatch.delenv("STT_HASS_URL", raising=False)
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        names, _, started = await _capture_hass_settings(monkeypatch)
+
+    assert names is None
+    assert started == []
+    assert "is set without --stt-hass-url (STT_HASS_URL)" in caplog.text
+    assert "secret-token" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("names_on", "warned"), [(True, True), (False, False)])
+async def test_main_warns_of_names_for_a_distil_whisper_model(monkeypatch, caplog, names_on, warned):
+    """Test a prompt of names is reported as unhelpful for Distil-Whisper, as wyoming-faster-whisper does."""
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    cli_args = ["--stt-models", "Systran/faster-distil-whisper-small.en", "--stt-prompt-max-whisper-tokens", "200"]
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch, *cli_args, *(["--stt-client-names"] if names_on else [])
+        )
+
+    assert ("looks like a Distil-Whisper model" in caplog.text) is warned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "backend", "warned"),
+    [
+        # STT_PROMPT, of 34 characters and 7 Whisper tokens, takes the whole budget but for a name's worth
+        (["--stt-prompt-max-whisper-tokens", "7"], None, True),
+        (["--stt-prompt-max-chars", "36"], None, True),
+        # A budget with room for a name, or no limit
+        (["--stt-prompt-max-whisper-tokens", "8"], None, False),
+        (["--stt-prompt-max-chars", "37"], None, False),
+        (["--stt-prompt-max-whisper-tokens", "0"], None, False),
+        (["--stt-prompt-max-chars", "0"], None, False),
+        # Keywords, which leave STT_PROMPT out of their budget, are the only place the names go
+        (["--stt-prompt-max-chars", "36", "--stt-models", "gpt-transcribe"], "OPENAI", False),
+        (["--stt-prompt-max-chars", "36", "--stt-models", "gpt-transcribe", "whisper-1"], "OPENAI", True),
+        # On another backend the same model gets the names in its prompt
+        (["--stt-prompt-max-chars", "36", "--stt-models", "gpt-transcribe"], "SPEACHES", True),
+    ],
+)
+async def test_main_warns_when_stt_prompt_leaves_no_room_for_names(monkeypatch, caplog, cli_args, backend, warned):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    prompt = ["--stt-prompt", "Smart home commands for the house."]
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch,
+            "--stt-client-names",
+            *prompt,
+            *cli_args,
+            backend=main_module.OpenAIBackend[backend] if backend else None,
+        )
+
+    assert ("leaves no room for a name" in caplog.text) is warned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("option", "variable", "unit"),
+    [
+        ("--stt-prompt-max-chars", "STT_PROMPT_MAX_CHARS", PromptUnit.CHARS),
+        ("--stt-prompt-max-whisper-tokens", "STT_PROMPT_MAX_WHISPER_TOKENS", PromptUnit.WHISPER_TOKENS),
+    ],
+)
+async def test_main_reads_the_prompt_budget(monkeypatch, option, variable, unit):
+    """Test either limit is read from the CLI and the environment, and 0, which sets no limit, is not taken as unset."""
+    _, budget, _ = await _capture_hass_settings(monkeypatch, option, "300")
+    assert budget == PromptBudget(unit, 300)
+    _, budget, _ = await _capture_hass_settings(monkeypatch, option, "0")
+    assert budget == PromptBudget(unit, 0)
+
+    monkeypatch.setenv(variable, "0")
+    _, budget, _ = await _capture_hass_settings(monkeypatch)
+    assert budget == PromptBudget(unit, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "warned"),
+    [
+        # Names asked for, and no limit to add them within
+        (["--stt-client-names"], True),
+        (["--stt-hass-token", "t", "--stt-hass-url", "http://ha:8123"], True),
+        # A limit, of either kind
+        (["--stt-client-names", "--stt-prompt-max-chars", "500"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        # No names asked for, so nothing to say about them: neither here nor with a token that lacks its URL
+        ([], False),
+        (["--stt-hass-token", "t"], False),
+    ],
+)
+async def test_main_warns_of_names_without_a_limit_and_adds_none(monkeypatch, caplog, cli_args, warned):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        names, budget, started = await _capture_hass_settings(monkeypatch, *cli_args)
+
+    assert ("turned on without a limit, so none are added" in caplog.text) is warned
+    if warned:
+        # Home Assistant is not connected to for names that would not be used
+        assert (names, budget, started) == (None, None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "loaded"),
+    [
+        # Read at startup, so the first transcription does not wait for it, when it is going to be used
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "200"], True),
+        (["--stt-prompt-max-whisper-tokens", "200"], False),
+        # Nothing is counted without a limit
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        (["--stt-client-names", "--stt-prompt-max-chars", "500"], False),
+        (["--stt-client-names"], False),
+    ],
+)
+async def test_main_reads_whispers_vocabulary_at_startup_when_names_are_counted_with_it(monkeypatch, cli_args, loaded):
+    load_vocabulary = Mock()
+    monkeypatch.setattr(main_module, "load_vocabulary", load_vocabulary)
+
+    await _capture_hass_settings(monkeypatch, *cli_args)
+
+    assert load_vocabulary.called is loaded
+
+
+@pytest.mark.asyncio
+async def test_main_says_nothing_of_names_without_stt_or_of_a_model_that_gets_none(monkeypatch, caplog):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    # Names without a limit are not added, so a Distil-Whisper model is not warned about
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch, "--stt-models", "Systran/faster-distil-whisper-small.en", "--stt-client-names"
+        )
+    assert "turned on without a limit" in caplog.text
+    assert "looks like a Distil-Whisper model" not in caplog.text
+
+    # A server without STT has no prompt to add names to
+    caplog.clear()
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-client-names"])
+    with caplog.at_level(logging.WARNING):
+        await main()
+    assert "No STT or TTS models specified" in caplog.text
+    assert "turned on without a limit" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_main_reads_the_prompt_budget_from_the_environment(monkeypatch, capsys):
+    # A blank value is unset, as for the other settings, so the other limit can be given
+    monkeypatch.setenv("STT_PROMPT_MAX_CHARS", " ")
+    monkeypatch.setenv("STT_PROMPT_MAX_WHISPER_TOKENS", "120")
+    _, budget, _ = await _capture_hass_settings(monkeypatch)
+    assert budget == PromptBudget(PromptUnit.WHISPER_TOKENS, 120)
+
+    # Both set is refused, whichever way each was given
+    monkeypatch.setenv("STT_PROMPT_MAX_CHARS", "500")
+    for cli_args in ([], ["--stt-prompt-max-whisper-tokens", "200"]):
+        monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1", *cli_args])
+        with pytest.raises(SystemExit) as exc_info:
+            await main()
+        assert exc_info.value.code == 2
+        assert "set only one of them" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_main_warns_of_a_limit_too_small_for_a_name_without_blaming_a_prompt(monkeypatch, caplog):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(monkeypatch, "--stt-client-names", "--stt-prompt-max-chars", "1")
+
+    assert "There is no room for a name in the limit (characters: 1)" in caplog.text
+    assert "--stt-prompt (STT_PROMPT) leaves" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "backend", "blamed"),
+    [
+        # A prompt of nothing but spaces takes no room, so it is not what leaves none
+        (["--stt-prompt", "  ", "--stt-prompt-max-chars", "1"], None, "There is"),
+        # A limit too small for any name leaves a model that takes keywords without names too
+        (["--stt-prompt-max-chars", "1", "--stt-models", "gpt-transcribe"], "OPENAI", "There is"),
+        (["--stt-prompt", "Smart home.", "--stt-prompt-max-chars", "13"], None, "--stt-prompt (STT_PROMPT) leaves"),
+    ],
+)
+async def test_main_says_what_leaves_no_room_for_a_name(monkeypatch, caplog, cli_args, backend, blamed):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        await _run_main_and_capture_handler_kwargs(
+            monkeypatch,
+            "--stt-client-names",
+            *cli_args,
+            backend=main_module.OpenAIBackend[backend] if backend else None,
+        )
+
+    assert f"{blamed} no room for a name in the limit" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "warned"),
+    [
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "223"], False),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "224"], True),
+        (["--stt-client-names", "--stt-prompt-max-whisper-tokens", "0"], False),
+        # A limit that is set while names are off is not reported
+        (["--stt-prompt-max-whisper-tokens", "224"], False),
+    ],
+)
+async def test_main_warns_of_more_whisper_tokens_than_whisper_keeps(monkeypatch, caplog, cli_args, warned):
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+
+    with caplog.at_level(logging.WARNING):
+        await _capture_hass_settings(monkeypatch, *cli_args)
+
+    assert ("Whisper keeps at most 223 prompt tokens" in caplog.text) is warned
+
+
+@pytest.mark.asyncio
+async def test_main_makes_no_names_connection_and_no_url_warning_without_stt_models(monkeypatch, caplog):
+    """Test Home Assistant settings without any STT model are reported once, as unused, and nothing connects."""
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    names_class = Mock()
+    monkeypatch.setattr(main_module, "HomeAssistantNames", names_class)
+
+    hass = ["--stt-hass-token", "t", "--stt-hass-url", "http://ha:8123"]
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", *hass, "--stt-prompt-max-chars", "500"])
+    with caplog.at_level(logging.WARNING):
+        await main()
+    assert not names_class.called
+    assert "Home Assistant token is set but unused" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-hass-url", "http://ha:8123"])
+    with caplog.at_level(logging.WARNING):
+        await main()
+    assert "is set without --stt-hass-token" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "message"),
+    [
+        (["--stt-hass-token", "t", "--stt-hass-url", "ftp://ha"], "Home Assistant URL must be"),
+        (["--stt-prompt-max-chars", "-1"], "--stt-prompt-max-chars"),
+        (["--stt-prompt-max-chars", "lots"], "--stt-prompt-max-chars"),
+        (["--stt-prompt-max-whisper-tokens", "-1"], "--stt-prompt-max-whisper-tokens"),
+        (["--stt-prompt-max-whisper-tokens", "2.5"], "--stt-prompt-max-whisper-tokens"),
+        # Two ways to set one limit, even when both say none
+        (["--stt-prompt-max-chars", "500", "--stt-prompt-max-whisper-tokens", "200"], "set only one of them"),
+        (["--stt-prompt-max-chars", "0", "--stt-prompt-max-whisper-tokens", "0"], "set only one of them"),
+        (["--stt-client-names", "maybe"], "--stt-client-names"),
+    ],
+)
+async def test_main_rejects_invalid_home_assistant_settings(monkeypatch, capsys, cli_args, message):
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1", *cli_args])
+    with pytest.raises(SystemExit) as exc_info:
+        await main()
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_main_warns_about_an_unused_home_assistant_token(monkeypatch, caplog):
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-hass-token", "t"])
+    monkeypatch.setattr(main_module, "configure_logging", lambda *args, **kwargs: None)
+    with caplog.at_level(logging.WARNING):
+        await main()
+    assert "Home Assistant token is set but unused" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_args", "env", "expected"),
+    [
+        # Off unless asked for, since a client's names would otherwise change the prompt without a config change
+        ([], None, False),
+        (["--stt-client-names"], None, True),
+        (["--stt-client-names", "false"], "true", False),
+        ([], "true", True),
+        ([], "0", False),
+    ],
+)
+async def test_main_reads_whether_to_use_client_names(monkeypatch, cli_args, env, expected):
+    if env is not None:
+        monkeypatch.setenv("STT_CLIENT_NAMES", env)
+
+    kwargs = await _run_main_and_capture_handler_kwargs(monkeypatch, *cli_args)
+
+    assert kwargs["stt_client_names"] is expected
+
+
+@pytest.mark.asyncio
+async def test_main_rejects_an_invalid_client_names_environment_value(monkeypatch, capsys):
+    monkeypatch.setenv("STT_CLIENT_NAMES", "sometimes")
+    monkeypatch.setattr(sys, "argv", ["wyoming_openai", "--stt-models", "whisper-1"])
+    with pytest.raises(SystemExit) as exc_info:
+        await main()
+    assert exc_info.value.code == 2
+    assert "expected true or false, got 'sometimes'" in capsys.readouterr().err

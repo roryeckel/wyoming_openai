@@ -34,7 +34,7 @@ import httpx
 import pytest
 from rapidfuzz import fuzz
 
-from ha_e2e.config import PACKAGE_DIR, HaE2ESettings, load_settings
+from ha_e2e.config import HaE2ESettings, load_live_settings
 from ha_e2e.docker_control import (
     container_exit_code,
     container_logs,
@@ -72,15 +72,6 @@ LOGGER = logging.getLogger(__name__)
 
 pytestmark = [pytest.mark.ha_live]
 
-LIVE_ENV = {
-    "HA_E2E_BASE_URL": "http://127.0.0.1:8124",
-    "HA_E2E_SPEACHES_URL": "http://127.0.0.1:8010/v1",
-    "HA_E2E_STT_MODEL": "Systran/faster-distil-whisper-large-v3",
-    "HA_E2E_STATE_DIR": str(PACKAGE_DIR / ".state" / "live"),
-    "HA_E2E_ARTIFACT_DIR": str(PACKAGE_DIR / "artifacts"),
-    "HA_E2E_WYOMING_PORT": "10300",
-    "HA_E2E_HA_CONTAINER": "ha_live_homeassistant",
-}
 FIXTURE_TTS_MODEL = "speaches-ai/Kokoro-82M-v1.0-ONNX"
 VOICES = ("af_heart", "am_michael", "bf_emma", "am_adam", "af_bella", "bm_george", "af_sarah", "bm_lewis")
 BUILT_IN_AGENT = "conversation.home_assistant"
@@ -279,10 +270,7 @@ class Live:
 
 @pytest.fixture(scope="session")
 def live() -> Iterator[Live]:
-    with pytest.MonkeyPatch.context() as patch:
-        for name, value in LIVE_ENV.items():
-            patch.setenv(name, os.environ.get(name) or value)
-        settings = load_settings()
+    settings = load_live_settings()
     session = ensure_session(settings)
     rest = HaRestClient(settings, session.access_token)
     ws = HaWsClient(settings, session.access_token)

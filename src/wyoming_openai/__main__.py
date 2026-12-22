@@ -29,21 +29,29 @@ from .const import (
     DEFAULT_LOG_BACKUP_COUNT,
     DEFAULT_LOG_MAX_BYTES,
     DEFAULT_OPENAI_BASE_URL,
+    DISTIL_WHISPER_MODEL_NAME_PART,
+    OPENAI_KEYWORD_STT_MODEL_PREFIXES,
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MIN_SPEED,
+    WHISPER_MAX_PROMPT_TOKENS,
     __version__,
 )
 from .handler import STT_CONCURRENT_REQUESTS, TTS_CONCURRENT_REQUESTS, OpenAIEventHandler
+from .home_assistant import HomeAssistantNames
 from .tts_gain import DEFAULT_TTS_PEAK_LIMIT_DBFS
 from .utilities import (
+    PromptBudget,
+    PromptUnit,
     clamp_realtime_tts_speed,
     create_enum_parser,
     create_json_object_parser,
     get_realtime_tts_speed,
+    parse_bool,
     parse_finite_float,
     parse_non_negative_int,
     parse_positive_int,
     parse_voice_labels,
+    prompt_has_room_for_names,
     public_url,
     validate_api_key,
     validate_base_url,
@@ -53,6 +61,7 @@ from .utilities import (
     validate_tts_extra_body,
     without_credentials,
 )
+from .whisper_tokens import load_vocabulary
 
 
 def _prune_stale_log_backups(log_file, backup_count):
@@ -225,6 +234,37 @@ async def main():
     )
     parser.add_argument("--stt-prompt", default=os.getenv("STT_PROMPT", None), help="Optional prompt for STT requests")
     parser.add_argument(
+        "--stt-prompt-max-chars",
+        type=parse_non_negative_int,
+        default=env_default("STT_PROMPT_MAX_CHARS"),
+        help=(
+            "Characters the names sent with transcribe and read from Home Assistant may bring the STT prompt to, for "
+            "any model; names that do not fit are left out, while --stt-prompt is always kept whole. 0 sends every "
+            "name. Not with --stt-prompt-max-whisper-tokens; without either, no names are added (default: None)"
+        ),
+    )
+    parser.add_argument(
+        "--stt-prompt-max-whisper-tokens",
+        type=parse_non_negative_int,
+        default=env_default("STT_PROMPT_MAX_WHISPER_TOKENS"),
+        help=(
+            "The same limit for a multilingual Whisper model, in the tokens it makes of the prompt, counted exactly: "
+            f"Whisper keeps at most {WHISPER_MAX_PROMPT_TOKENS} and drops the start of a longer prompt. 0 sends every "
+            "name. Not with --stt-prompt-max-chars; without either, no names are added (default: None)"
+        ),
+    )
+    parser.add_argument(
+        "--stt-client-names",
+        type=parse_bool,
+        nargs="?",
+        const=True,
+        default=env_default("STT_CLIENT_NAMES") or False,
+        help=(
+            "Add the transcript_names, then transcript_terms, a Wyoming client sends with transcribe to the STT "
+            "prompt (default: false)"
+        ),
+    )
+    parser.add_argument(
         "--stt-extra-body",
         type=stt_extra_body_parser,
         default=env_default("STT_EXTRA_BODY"),
@@ -266,6 +306,22 @@ async def main():
             "Optional JSON object merged into the transcription settings of --stt-realtime-models sessions; "
             "it cannot set the model (--stt-extra-body only applies to /v1/audio/transcriptions)"
         ),
+    )
+
+    # Home Assistant names for the STT prompt
+    parser.add_argument(
+        "--stt-hass-token",
+        type=str.strip,
+        default=env_default("STT_HASS_TOKEN"),
+        help=(
+            "Long-lived access token of a Home Assistant administrator. With --stt-hass-url, the names of the "
+            "entities, areas and floors exposed to Assist are added to the STT prompt after --stt-prompt"
+        ),
+    )
+    parser.add_argument(
+        "--stt-hass-url",
+        default=env_default("STT_HASS_URL"),
+        help="Home Assistant URL, such as http://homeassistant.local:8123; needed with --stt-hass-token to read names",
     )
 
     # TTS configuration
@@ -424,12 +480,31 @@ async def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    if args.stt_prompt_max_chars is not None and args.stt_prompt_max_whisper_tokens is not None:
+        parser.error(
+            "--stt-prompt-max-chars (STT_PROMPT_MAX_CHARS) and --stt-prompt-max-whisper-tokens "
+            "(STT_PROMPT_MAX_WHISPER_TOKENS) are two ways to set one limit: set only one of them"
+        )
+    stt_prompt_budget: PromptBudget | None = None
+    if args.stt_prompt_max_chars is not None:
+        stt_prompt_budget = PromptBudget(PromptUnit.CHARS, args.stt_prompt_max_chars)
+    elif args.stt_prompt_max_whisper_tokens is not None:
+        stt_prompt_budget = PromptBudget(PromptUnit.WHISPER_TOKENS, args.stt_prompt_max_whisper_tokens)
+
+    hass_names: HomeAssistantNames | None = None
+    if args.stt_hass_token and args.stt_hass_url and stt_requested:
+        try:
+            # Made without a budget too, so that a URL that is not valid is refused either way
+            hass_names = HomeAssistantNames(args.stt_hass_token, args.stt_hass_url)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     configure_logging(
         args.log_level,
         args.log_file,
         max_bytes=args.log_max_bytes,
         backup_count=args.log_backup_count,
-        secrets=[args.stt_openai_key, args.tts_openai_key],
+        secrets=[args.stt_openai_key, args.tts_openai_key, args.stt_hass_token],
     )
     _logger = logging.getLogger(__name__)
 
@@ -451,6 +526,62 @@ async def main():
         _logger.warning(
             "TTS extra body is set but unused: every TTS model is a Realtime model; use --tts-realtime-extra-body"
         )
+
+    if args.stt_hass_token and not stt_requested:
+        _logger.warning("A Home Assistant token is set but unused: no STT models are configured")
+    # Not an error: the compose examples share the token through .env, but each sets the URL itself
+    if args.stt_hass_token and not args.stt_hass_url and stt_requested:
+        _logger.warning(
+            "--stt-hass-token (STT_HASS_TOKEN) is set without --stt-hass-url (STT_HASS_URL), so no Home Assistant "
+            "names are read"
+        )
+    if args.stt_hass_url and not args.stt_hass_token and stt_requested:
+        _logger.warning(
+            "--stt-hass-url (STT_HASS_URL) is set without --stt-hass-token (STT_HASS_TOKEN), so no Home Assistant "
+            "names are read"
+        )
+    stt_model_names = {*args.stt_models, *args.stt_streaming_models, *args.stt_realtime_models}
+    names_asked_for = hass_names is not None or (args.stt_client_names and stt_requested)
+    if stt_prompt_budget is None:
+        # The right limit depends on the model, which the proxy only knows by name, so it does not pick one. Only
+        # said when names were asked for, so a server that does not use them is not told about them
+        if names_asked_for:
+            _logger.warning(
+                "Names for the STT prompt are turned on without a limit, so none are added: set "
+                "--stt-prompt-max-whisper-tokens (STT_PROMPT_MAX_WHISPER_TOKENS) for a Whisper model, to 200 for "
+                "instance, or --stt-prompt-max-chars (STT_PROMPT_MAX_CHARS) for another; 0 sets no limit"
+            )
+        # Home Assistant is not connected to for names that would not be used
+        hass_names = None
+    names_on = stt_prompt_budget is not None and names_asked_for
+    # A limit that is set while names are off is not reported, this way or any other
+    if (
+        names_on
+        and stt_prompt_budget is not None
+        and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS
+        and stt_prompt_budget.limit > WHISPER_MAX_PROMPT_TOKENS
+    ):
+        _logger.warning(
+            "--stt-prompt-max-whisper-tokens (STT_PROMPT_MAX_WHISPER_TOKENS) is %d, and Whisper keeps at most %d "
+            "prompt tokens: it drops the start of a longer prompt, with --stt-prompt and the most useful names",
+            stt_prompt_budget.limit,
+            WHISPER_MAX_PROMPT_TOKENS,
+        )
+    if (
+        names_on
+        and stt_prompt_budget is not None
+        and stt_prompt_budget.unit is PromptUnit.WHISPER_TOKENS
+        and stt_prompt_budget.limit
+    ):
+        # Now, so the first transcription does not wait for it
+        load_vocabulary()
+    for model_name in sorted(stt_model_names):
+        if names_on and DISTIL_WHISPER_MODEL_NAME_PART in model_name.casefold():
+            _logger.warning(
+                "STT model %s looks like a Distil-Whisper model, which a prompt does not help: the names in it are "
+                "ignored, or truncate or repeat the transcript. Use a standard Whisper model for names",
+                model_name,
+            )
 
     def warn_unused_concurrency_limits(stt_configured: bool, tts_configured: bool) -> None:
         """
@@ -477,6 +608,27 @@ async def main():
 
         stt_client = await stt_factory(api_key=args.stt_openai_key, base_url=args.stt_openai_url)
         _logger.debug("Detected STT backend: %s", stt_client.backend)
+
+        # Keywords leave STT_PROMPT out of their budget, so only a model that gets the names in its prompt can lose them
+        keyword_models_only = stt_client.backend == OpenAIBackend.OPENAI and all(
+            model_name.startswith(OPENAI_KEYWORD_STT_MODEL_PREFIXES) for model_name in stt_model_names
+        )
+        if names_on and stt_prompt_budget is not None:
+            # A limit too small for any name leaves keywords without names too
+            if not prompt_has_room_for_names(None, stt_prompt_budget):
+                no_room = "There is"
+            elif not keyword_models_only and not prompt_has_room_for_names(args.stt_prompt, stt_prompt_budget):
+                no_room = "--stt-prompt (STT_PROMPT) leaves"
+            else:
+                no_room = None
+            if no_room is not None:
+                _logger.warning(
+                    "%s no room for a name in the limit (%s: %d), so no names are added; raise the limit, or set it "
+                    "to 0 for no limit",
+                    no_room,
+                    stt_prompt_budget.unit.value,
+                    stt_prompt_budget.limit,
+                )
 
     tts_client: CustomAsyncOpenAI | None = None
     if tts_requested:
@@ -641,6 +793,11 @@ async def main():
         else:
             _logger.warning("No TTS models specified")
 
+        if hass_names is not None:
+            # Connects in the background, so the server does not wait for Home Assistant; the result is logged
+            hass_names.start()
+            exit_stack.push_async_callback(hass_names.aclose)
+
         # Both limits take a whole number of at least 0, where 0 means no limit, and fall back to their own default
         # when not given
         warn_unused_concurrency_limits(stt_configured=bool(asr_programs), tts_configured=bool(tts_programs))
@@ -677,6 +834,9 @@ async def main():
                 tts_gain_db=args.tts_gain_db,
                 tts_peak_limit_dbfs=args.tts_peak_limit_dbfs,
                 stt_prompt=args.stt_prompt,
+                stt_hass_names=hass_names,
+                stt_client_names=args.stt_client_names,
+                stt_prompt_budget=stt_prompt_budget,
                 stt_extra_body=args.stt_extra_body,
                 stt_realtime_models=args.stt_realtime_models,
                 stt_realtime_extra_body=args.stt_realtime_extra_body,

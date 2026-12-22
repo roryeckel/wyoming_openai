@@ -17,6 +17,7 @@ Two modes:
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import socket
@@ -60,6 +61,24 @@ WYOMING_SHUTDOWN_GRACE_SECONDS = 5
 # Non-prefixed vars (PATH, SystemRoot, ...) are kept so the subprocess also
 # works on Windows.
 WYOMING_CONFIG_ENV_PREFIXES = ("STT_", "TTS_", "WYOMING_")
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging() -> Generator[None, None, None]:
+    """
+    Take what a test added to the root logger off it again, and put its level back. main() configures it,
+    replacing its handlers and setting its level, which would otherwise last into the tests that follow: one that runs
+    after main() logged at INFO would capture lines it expects not to. Handlers that main() removed are not put back.
+    """
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
+    yield
+    for handler in list(root.handlers):
+        # pytest swaps its own handlers in and out around each phase of a test, and takes care of them
+        if handler not in handlers and not type(handler).__module__.startswith("_pytest"):
+            root.removeHandler(handler)
+            handler.close()
+    root.setLevel(level)
 
 
 def _external_endpoint() -> tuple[str, int] | None:

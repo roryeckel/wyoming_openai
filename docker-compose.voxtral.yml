@@ -10,9 +10,8 @@ services:
       WYOMING_LOG_LEVEL: INFO
       WYOMING_LANGUAGES: en
       STT_OPENAI_URL: https://api.mistral.ai/v1
+      STT_OPENAI_KEY: ${STT_OPENAI_KEY:?set it in .env, see .env.example}
       STT_MODELS: "voxtral-mini-latest"
       STT_BACKEND: "OPENAI"
       # Voxtral doesn't provide TTS capabilities, only transcription
       # You can combine this with other services for TTS if needed
-    env_file:
-      - .env
