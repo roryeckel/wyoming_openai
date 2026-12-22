@@ -137,17 +137,19 @@ def parse_hass_names(
     prompt:
 
     1. Areas and floors that hold an exposed entity
-    2. Entities in HASS_PRIORITY_DOMAINS, which spoken commands usually control, with the domains taking turns: the
-       first entity of each domain, then the second of each, and so on
-    3. Areas and floors without an exposed entity
-    4. Every other exposed entity, mostly sensors
-    5. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
+    2. The first entity of each of HASS_PRIORITY_DOMAINS, which spoken commands usually control
+    3. Their other entities whose name has a word that no name placed before it has
+    4. Entities of every other domain, such as vacuums, scripts and sensors, whose name has such a word
+    5. The rest of the entities in HASS_PRIORITY_DOMAINS: those made only of words placed before them, as "Living Room
+       Lights" is after "Living Room" and "Kitchen Lights", then the machine-looking ones
+    6. Areas and floors without an exposed entity
+    7. The rest of the other entities, in the same way
+    8. Entities that are unavailable, so they are the first left out of a prompt that runs out of room
 
-    Within 2 and 4, a name with a word that no name placed before it has comes before one made only of words they have,
-    as "Living Room Lights" is after "Living Room" and "Kitchen Lights", and a machine-looking name comes last. The
-    first entity of each domain in 2 is placed before this applies, so that every domain is in the prompt early. The
-    words of STT_PROMPT and of the names a client sends are not considered, and those of a name that ends up not fitting
-    the budget count all the same.
+    A model is helped by words it does not know, not by another order of those the prompt already has, so 4 is before 5.
+    In 3, 4, 5 and 7 the domains take turns: an entity of each domain, then the next of each, and so on. The words of
+    STT_PROMPT and of the names a client sends are not considered, and those of a name that ends up not fitting the
+    budget count all the same.
 
     A reply that does not have this shape raises, and HomeAssistantNames reports it as a failure.
     """
@@ -161,7 +163,7 @@ def parse_hass_names(
 
     used_area_ids: set[str] = set()
     priority_entities: dict[str, list[NameGroup]] = {}  # By domain, in the order of the entity ids
-    other_entities: list[NameGroup] = []
+    other_entities: dict[str, list[NameGroup]] = {}
     unavailable_entities: list[NameGroup] = []
     for entity_id in exposed_ids:
         # An entity that is not in the entity registry, such as one set up in YAML without a unique id, has no entry
@@ -184,10 +186,9 @@ def parse_hass_names(
         domain = entity_id.split(".", 1)[0]
         if entity_id in unavailable_ids:
             unavailable_entities.append(group)
-        elif domain in HASS_PRIORITY_DOMAINS:
-            priority_entities.setdefault(domain, []).append(group)
         else:
-            other_entities.append(group)
+            entities = priority_entities if domain in HASS_PRIORITY_DOMAINS else other_entities
+            entities.setdefault(domain, []).append(group)
 
     used_floor_ids: set[str] = set()
     used_areas: list[NameGroup] = []
@@ -210,10 +211,18 @@ def parse_hass_names(
     first_of_each = [groups[0] for groups in ordered_by_domain.values()]
     seen_words.update(word for group in first_of_each for word in _group_words(group))
     rest = _take_turns({domain: groups[1:] for domain, groups in ordered_by_domain.items()})
-    commandable = [*first_of_each, *_new_words_first(rest, seen_words)]
-    seen_words.update(word for group in empty_areas for word in _group_words(group))
-    others = _new_words_first(other_entities, seen_words)
-    return (*used_areas, *commandable, *empty_areas, *others, *unavailable_entities)
+    new_priority, rest_of_priority = _split_by_new_words(rest, seen_words)
+    new_others, rest_of_others = _split_by_new_words(_take_turns(other_entities), seen_words)
+    return (
+        *used_areas,
+        *first_of_each,
+        *new_priority,
+        *new_others,
+        *rest_of_priority,
+        *empty_areas,
+        *rest_of_others,
+        *unavailable_entities,
+    )
 
 
 def _take_turns(groups_by_domain: dict[str, list[NameGroup]]) -> list[NameGroup]:
@@ -240,11 +249,14 @@ def _word_character(character: str) -> str:
     return character if in_word else " "
 
 
-def _new_words_first(groups: Iterable[NameGroup], seen_words: set[str]) -> list[NameGroup]:
+def _split_by_new_words(
+    groups: Iterable[NameGroup], seen_words: set[str]
+) -> tuple[list[NameGroup], list[NameGroup]]:
     """
-    The groups in three parts, each in order: those with a word that seen_words and the groups before them lack, those
-    without one, and the machine-looking ones. The words of them all are added to seen_words. A name written without
-    spaces is a word of its own, so a language such as Chinese keeps its order.
+    The groups with a word that seen_words and the groups before them lack, and the rest: those without one, then the
+    machine-looking ones, whatever their words. Each part is in order. The words of the first part are added to
+    seen_words; those of a machine-looking name are not, as names that share them can be placed before it. A name
+    written without spaces is a word of its own, so a language such as Chinese keeps its order.
     """
     new: list[NameGroup] = []
     known: list[NameGroup] = []
@@ -257,9 +269,7 @@ def _new_words_first(groups: Iterable[NameGroup], seen_words: set[str]) -> list[
         else:
             new.append(group)
             seen_words |= words
-    for group in machine:
-        seen_words |= _group_words(group)
-    return [*new, *known, *machine]
+    return new, [*known, *machine]
 
 
 def _machine_made_last(groups: Iterable[NameGroup]) -> list[NameGroup]:

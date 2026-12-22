@@ -77,11 +77,11 @@ EXPECTED_NAMES = (
     ("Ecobee", "Thermostat"),
     ("Bedroom Lamp",),
     ("Porch Lamp",),
+    # Other entities whose name adds a word
+    ("Outdoor Temperature",),
     # Areas and floors not in use
     ("Attic",),
     ("Basement",),
-    # Other entities
-    ("Outdoor Temperature",),
 )
 
 
@@ -309,7 +309,7 @@ def test_parse_hass_names_takes_turns_by_domain_and_puts_unavailable_entities_la
         ("Kettle",),
         ("Lamp B",),
         ("Lamp C",),
-        # Other entities
+        # Other domains
         ("Power",),
         # Unavailable entities last, whatever their domain, so a prompt that runs out of room drops them first
         ("Old Plug",),
@@ -330,7 +330,7 @@ def _parsed_names(names, entries=None, areas=(), **aliases):
 
 
 def test_parse_hass_names_puts_names_that_add_a_word_first():
-    """Test names made of words the prompt already has come after those that add one, in each tier."""
+    """Test names made of words the prompt already has come after those that add one, whatever their domains."""
     names = [
         ("light.a", "Kitchen Light"),
         ("light.b", "Kitchen Lamp"),
@@ -352,15 +352,44 @@ def test_parse_hass_names_puts_names_that_add_a_word_first():
         "Kitchen Lamp",
         "Living Room Lamp",
         "Ecobee",
-        "KITCHEN LIGHT",
-        # The area without an entity
+        # The sensors that add a word, before the light that adds none
         "Attic",
         "Boiler Power",
         "Kitchen Humidity",
-        "Kitchen Lamp Ecobee",
+        "KITCHEN LIGHT",
+        # The area without an entity, then the sensors that add none
         "Attic",
+        "Kitchen Lamp Ecobee",
         "Humidity Boiler",
     ]
+
+
+def test_parse_hass_names_puts_a_new_word_of_any_domain_before_repeated_ones():
+    """Test a home with more lights than fit does not keep out a vacuum, which has a word a model may not know."""
+    names = [("light.a", "Kitchen Lamp"), ("light.b", "Bedroom Lamp"), ("light.c", "Bedroom Kitchen Lamp")]
+    names += [("light.d", "Kitchen Bedroom Lamp"), ("vacuum.a", "Roborock")]
+    assert _parsed_names(names) == [
+        "Kitchen Lamp",
+        "Bedroom Lamp",
+        "Roborock",
+        "Bedroom Kitchen Lamp",
+        "Kitchen Bedroom Lamp",
+    ]
+
+
+def test_parse_hass_names_puts_the_new_words_of_the_command_domains_first():
+    names = [("light.a", "Lamp"), ("light.b", "Govee"), ("sensor.a", "Aqara"), ("light.c", "Kasa")]
+    assert _parsed_names(names) == ["Lamp", "Govee", "Kasa", "Aqara"]
+
+
+def test_parse_hass_names_gives_the_domains_without_commands_turns_too():
+    """Test a home with many sensors that each have a word of their own still gets its vacuum in early."""
+    names = [(f"sensor.{number:02}", f"Word{number}") for number in range(20)]
+    names += [("vacuum.a", "Roborock"), ("vacuum.b", "Dreame")]
+    assert _parsed_names(names)[:5] == ["Word0", "Roborock", "Word1", "Dreame", "Word2"]
+    # Those that add no word take turns as well
+    names = [("light.a", "One Two"), ("sensor.a", "One"), ("sensor.b", "Two"), ("vacuum.a", "Two One")]
+    assert _parsed_names(names) == ["One Two", "One", "Two One", "Two"]
 
 
 def test_parse_hass_names_counts_the_words_of_areas_and_aliases():
@@ -384,7 +413,7 @@ def test_parse_hass_names_gives_each_domain_a_turn_before_the_words_count():
     assert _parsed_names(names)[:3] == ["Garage Door", "Porch Lamp", "Front Door"]
 
 
-def test_parse_hass_names_gives_the_other_entities_turns_too():
+def test_parse_hass_names_gives_the_other_entities_of_the_command_domains_turns_too():
     names = [("light.a", "Lamp A"), ("light.b", "Lamp B"), ("light.c", "Lamp C")]
     names += [("lock.a", "Door A"), ("lock.b", "Door B"), ("lock.c", "Door C")]
     # The first of each, then those that add a word (B, then C) in turn, then the rest in turn
@@ -404,7 +433,7 @@ def test_parse_hass_names_gives_a_domain_its_turn_with_a_name_that_is_not_machin
     assert _parsed_names(names) == ["Movie Night", "fan_power", "X", "example_scene_name"]
 
 
-def test_parse_hass_names_puts_machine_looking_names_last_in_their_tier():
+def test_parse_hass_names_puts_machine_looking_names_after_the_others_of_their_domains():
     names = [
         ("light.a", "Lamp"),
         ("light.b", "example_scene_name"),
@@ -435,14 +464,15 @@ def test_parse_hass_names_puts_machine_looking_names_last_in_their_tier():
         "100W Lamp",
         "7:00AM Wake",
         "Room101",
+        # The sensors that add a word
+        "Power",
+        "Boiler",
+        "Lamp 3",
         # Made of a word that is there, before the machine-looking ones
         "Lamp",
         "example_scene_name",
         "XQ-ZB4500",
         "Start {Remote}",
-        "Power",
-        "Boiler",
-        "Lamp 3",
         "Power",
     ]
 
@@ -481,14 +511,11 @@ def test_parse_hass_names_splits_words_at_symbols_and_not_at_joiners_or_emoji_se
     assert _parsed_names(names) == ["می خواب", "می\u200cخواب", "Lamp", "می"]
 
 
-def test_parse_hass_names_counts_the_words_of_machine_looking_names():
-    names = [
-        ("light.a", "Lamp"),
-        ("light.b", "Sony XQ-ZB4500"),
-        ("sensor.a", "Sony"),
-        ("sensor.b", "Boiler"),
-    ]
-    assert _parsed_names(names) == ["Lamp", "Sony XQ-ZB4500", "Boiler", "Sony"]
+def test_parse_hass_names_counts_the_words_of_a_machine_looking_name_only_when_it_is_placed_before():
+    names = [("light.a", "Lamp"), ("light.b", "Sony XQ-ZB4500"), ("sensor.a", "Sony"), ("sensor.b", "Boiler")]
+    assert _parsed_names(names) == ["Lamp", "Sony", "Boiler", "Sony XQ-ZB4500"]
+    # The only light is placed first, so its words are there already
+    assert _parsed_names(names[1:]) == ["Sony XQ-ZB4500", "Boiler", "Sony"]
 
 
 def test_parse_hass_names_keeps_marks_in_words():
