@@ -100,7 +100,7 @@ docker compose -f docker-compose.speaches-cpu.yml -f docker-compose.e2e.yml -f d
 pytest -m ha_scripted -v --timeout=600
 ```
 
-`HA_VERSION` pins the scripted stack's Home Assistant image (default `2026.10.1`). Switching versions, or resetting onboarding, needs
+`HA_VERSION` pins the scripted stack's Home Assistant image (default `2026.12.4`). Switching versions, or resetting onboarding, needs
 `docker compose -f docker-compose.speaches-cpu.yml -f docker-compose.e2e.yml -f docker-compose.ha-scripted.yml down -v`
 first.
 
