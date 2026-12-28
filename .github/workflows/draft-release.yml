@@ -71,7 +71,7 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       force: true
-      ha_version: ${{ vars.HA_SCRIPTED_VERSION || '2026.10.1' }}
+      ha_version: ${{ vars.HA_SCRIPTED_VERSION || '2026.12.4' }}
 
   draft:
     needs: [resolve, ha-scripted]

@@ -67,7 +67,7 @@ services:
       start_period: 5s
 
   homeassistant:
-    image: ghcr.io/home-assistant/home-assistant:${HA_VERSION:-2026.10.1}
+    image: ghcr.io/home-assistant/home-assistant:${HA_VERSION:-2026.12.4}
     container_name: homeassistant_ha_scripted
     restart: unless-stopped
     ports:

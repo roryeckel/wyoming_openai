@@ -14,7 +14,7 @@ on:
       ha_version:
         description: Home Assistant image tag
         required: false
-        default: "2026.10.1"
+        default: "2026.12.4"
         type: string
   pull_request:
     types: [opened, labeled, synchronize, reopened]
@@ -23,7 +23,7 @@ on:
       ha_version:
         description: Home Assistant image tag
         required: false
-        default: "2026.10.1"
+        default: "2026.12.4"
         type: string
       ref:
         description: Git ref to test (release workflows pass the resolved release commit)
@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 45
     env:
       COMPOSE_PROJECT_NAME: wyoming_openai
-      HA_VERSION: ${{ inputs.ha_version || '2026.10.1' }}
+      HA_VERSION: ${{ inputs.ha_version || '2026.12.4' }}
       HA_E2E_ARTIFACT_DIR: ${{ github.workspace }}/ha-scripted-artifacts
     steps:
       - uses: actions/checkout@v7
